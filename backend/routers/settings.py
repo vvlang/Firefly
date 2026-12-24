@@ -223,14 +223,21 @@ def get_stash_override(request: Request):
     token = str(get_setting("webhook_token", "firefly-secret-token-change-me") or "")
     script_url = f"{base_url}/api/v1/settings/stash-script.js"
     yaml_text = f"""name: FireflyMate 萤火虫无感同步
-desc: 仅针对 icar.firefly.com.cn 开启单域名只读捕获，打开 firefly App 时自动将最新 status URL 与 Token 同步到飞牛 NAS（不修改、不控车）。
+desc: 仅针对 icar.firefly.com.cn 与 app.firefly.com.cn 充电订单开启单路径只读捕获，打开 firefly App 时自动将最新 status URL、Token 与充电订单同步到飞牛 NAS（不修改、不控车）。
 
 http:
   mitm:
     - "icar.firefly.com.cn"
+    - "app.firefly.com.cn"
   script:
     - match: ^https://icar\\.firefly\\.com\\.cn/api/2/rvs/vehicle/[^/]+/status\\?
       name: fireflymate-sync
+      type: request
+      require-body: false
+      timeout: 5
+      argument: "{base_url}|{token}"
+    - match: ^https://app\\.firefly\\.com\\.cn/cas/app/api/v1/charge/order/[^/?]+\\?
+      name: fireflymate-charge-sync
       type: request
       require-body: false
       timeout: 5
@@ -240,8 +247,58 @@ script-providers:
   fireflymate-sync:
     url: {script_url}
     interval: 86400
+  fireflymate-charge-sync:
+    url: {base_url}/api/v1/settings/stash-charge-script.js
+    interval: 86400
 """
     return PlainTextResponse(content=yaml_text, media_type="text/yaml; charset=utf-8")
+
+
+@router.get("/stash-charge-script.js", response_class=PlainTextResponse)
+def get_stash_charge_script():
+    js = """// FireflyMate Stash 充电订单只读同步脚本（仅读取 charge/order 请求并同步至自家 NAS，原样放行）
+(function () {
+  try {
+    const arg = (typeof $argument === 'string' ? $argument : '').split('|');
+    const baseUrl = (arg[0] || '').replace(/\\/$/, '');
+    const syncToken = arg[1] || '';
+    const url = $request.url || '';
+    const headers = $request.headers || {};
+    const auth = headers['Authorization'] || headers['authorization'] || '';
+
+    if (baseUrl && url.indexOf('/cas/app/api/v1/charge/order/') > 0 && auth) {
+      const m = url.match(/\\/charge\\/order\\/([^/?]+)/);
+      const oid = m ? m[1] : '';
+      const lastKey = 'ff_charge_' + oid;
+      const lastTs = parseInt($persistentStore.read(lastKey) || '0', 10);
+      const now = Date.now();
+      if (oid && now - lastTs > 120 * 1000) {
+        $persistentStore.write(String(now), lastKey);
+        $httpClient.post(
+          {
+            url: baseUrl + '/api/v1/charges/sync-order',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Sync-Token': syncToken,
+            },
+            body: JSON.stringify({
+              order_url: url,
+              authorization: auth,
+            }),
+          },
+          function (err, resp) {
+            if (!err && resp && resp.status === 200) {
+              $notification.post('FireflyMate', '充电订单已自动入账', '订单 ' + oid + ' 已同步至飞牛 NAS');
+            }
+          }
+        );
+      }
+    }
+  } catch (e) {}
+  $done({});
+})();
+"""
+    return PlainTextResponse(content=js, media_type="application/javascript; charset=utf-8")
 
 
 @router.get("/stash-script.js", response_class=PlainTextResponse)

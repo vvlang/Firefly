@@ -339,3 +339,24 @@ class FireflyAppAdapter(BaseAdapter):
         if payload.get("result_code") != "success":
             return None
         return payload.get("data")
+
+    async def fetch_charge_order(self, order_url: str, authorization: Optional[str] = None) -> dict[str, Any]:
+        """严格只读查询 app.firefly.com.cn 官方充电订单详情"""
+        _assert_readonly_firefly_url(order_url, ("/charge/order/",))
+        headers = self._headers(for_gateway=False)
+        if authorization:
+            auth = authorization.strip()
+            headers["Authorization"] = auth if auth.lower().startswith("bearer ") else f"Bearer {auth}"
+        timeout = float(self._cfg().get("timeout_sec", 15))
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            resp = await client.get(order_url, headers=headers)
+            if resp.status_code in (401, 403):
+                raise FireflyTokenExpiredError(f"Firefly 充电订单接口鉴权失败 (HTTP {resp.status_code})")
+            resp.raise_for_status()
+            payload = resp.json()
+        if payload.get("result_code") != "success":
+            raise RuntimeError(f"充电订单接口返回异常: {payload.get('message') or payload.get('result_code')}")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise RuntimeError("充电订单响应中缺少 data 字段")
+        return data

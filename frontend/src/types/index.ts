@@ -103,6 +103,7 @@ export interface TripPoint {
 
 export interface ChargeSession {
   id: number
+  external_order_id?: string | null
   started_at: string
   ended_at?: string | null
   status: string
@@ -114,7 +115,12 @@ export interface ChargeSession {
   avg_power_kw: number
   duration_min: number
   cost_cny: number
+  electricity_price?: number | null
+  service_price?: number | null
   price_per_kwh: number
+  operator_name?: string | null
+  spot_name?: string | null
+  charge_model?: string | null
   latitude: number
   longitude: number
   location_name: string

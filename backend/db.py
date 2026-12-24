@@ -196,22 +196,28 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS charge_sessions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                external_order_id TEXT UNIQUE,
                 started_at TEXT NOT NULL,
                 ended_at TEXT,
                 status TEXT NOT NULL DEFAULT 'active',
                 charge_type TEXT NOT NULL DEFAULT 'ac_slow',
-                start_soc REAL NOT NULL,
+                start_soc REAL NOT NULL DEFAULT 0,
                 end_soc REAL,
-                start_range_km REAL NOT NULL,
+                start_range_km REAL NOT NULL DEFAULT 0,
                 end_range_km REAL,
                 energy_added_kwh REAL NOT NULL DEFAULT 0,
                 max_power_kw REAL NOT NULL DEFAULT 0,
                 avg_power_kw REAL NOT NULL DEFAULT 0,
                 duration_min REAL NOT NULL DEFAULT 0,
                 cost_cny REAL NOT NULL DEFAULT 0,
+                electricity_price REAL,
+                service_price REAL,
                 price_per_kwh REAL NOT NULL DEFAULT 0.65,
-                latitude REAL NOT NULL,
-                longitude REAL NOT NULL,
+                operator_name TEXT DEFAULT '',
+                spot_name TEXT DEFAULT '',
+                charge_model TEXT DEFAULT '',
+                latitude REAL NOT NULL DEFAULT 0,
+                longitude REAL NOT NULL DEFAULT 0,
                 location_name TEXT DEFAULT '未知充电点',
                 outside_temp_c REAL,
                 notes TEXT DEFAULT ''
@@ -273,6 +279,22 @@ def init_db() -> None:
         ]:
             if col not in existing_cols:
                 conn.execute(f"ALTER TABLE trips ADD COLUMN {col} {col_def}")
+
+        # 兼容已有数据库：按需补加 charge_sessions 官方订单字段
+        existing_charge_cols = {r["name"] for r in conn.execute("PRAGMA table_info(charge_sessions)").fetchall()}
+        for col, col_def in [
+            ("external_order_id", "TEXT"),
+            ("electricity_price", "REAL"),
+            ("service_price", "REAL"),
+            ("operator_name", "TEXT DEFAULT ''"),
+            ("spot_name", "TEXT DEFAULT ''"),
+            ("charge_model", "TEXT DEFAULT ''"),
+        ]:
+            if col not in existing_charge_cols:
+                conn.execute(f"ALTER TABLE charge_sessions ADD COLUMN {col} {col_def}")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_charges_external_order ON charge_sessions(external_order_id) WHERE external_order_id IS NOT NULL"
+        )
 
         defaults = {
             "active_adapter": DEFAULT_ADAPTER,

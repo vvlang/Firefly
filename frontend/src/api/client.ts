@@ -28,6 +28,8 @@ export const api = {
   getChargeDetail: (id: number) => req<any>(`/api/v1/charges/${id}`),
   createCharge: (body: any) =>
     req<any>('/api/v1/charges', { method: 'POST', body: JSON.stringify(body) }),
+  importChargeCapture: (raw_text: string) =>
+    req<any>('/api/v1/charges/import-capture', { method: 'POST', body: JSON.stringify({ raw_text }) }),
   updateCharge: (id: number, body: any) =>
     req<any>(`/api/v1/charges/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteCharge: (id: number) => req<any>(`/api/v1/charges/${id}`, { method: 'DELETE' }),
