@@ -174,6 +174,7 @@
           <a href="#features">核心特性</a>
           <a href="#screenshots">实机截图</a>
           <a href="#deploy">飞牛部署</a>
+          <a href="#stream-guide">Stream 抓包教程</a>
           <a href="https://github.com/vvlang/Firefly" target="_blank" rel="noreferrer">GitHub 源码</a>
         </nav>
         <a class="btn btn-primary" href="https://github.com/vvlang/Firefly" target="_blank" rel="noreferrer">
@@ -318,6 +319,69 @@
           <pre><code>git clone https://github.com/vvlang/Firefly.git fireflymate
 cd fireflymate
 docker compose up -d --build</code></pre>
+        </div>
+      </section>
+
+      <section id="stream-guide">
+        <div class="container">
+          <div class="sec-head">
+            <h2>保姆级 iPhone Stream 抓包教程（2 分钟搞定）</h2>
+            <p>只需抓取 1 条实时车况请求，整段粘贴进 FireflyMate 系统设置即可自动识别并同步全部历史行程，抓完即可关闭 Stream。</p>
+          </div>
+
+          <div class="grid-3">
+            <div class="card">
+              <div class="step-num">1</div>
+              <h3>安装并信任 Stream 证书</h3>
+              <p>
+                在 App Store 搜索下载免费工具 <strong>Stream</strong>（图标为紫色浪花）。打开后点击「HTTPS 抓包」→ 安装 CA 证书，随后到 iPhone <strong>设置 → 通用 → VPN与设备管理</strong> 安装描述文件，再到 <strong>设置 → 通用 → 关于本机 → 证书信任设置</strong> 开启对 Stream 证书的完全信任。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">2</div>
+              <h3>开始抓包并刷新爱车页</h3>
+              <p>
+                回到 Stream 点击 <strong>「开始抓包」</strong>（顶部出现 VPN 标志），然后切到 <strong>firefly 萤火虫 App</strong>，进入「爱车」首页<strong>下拉刷新一次</strong>，等电量与续航数字刷新完成后，切回 Stream 点击 <strong>「停止抓包」</strong>。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">3</div>
+              <h3>找到 /status 请求并整段复制</h3>
+              <p>
+                进入 Stream <strong>抓包历史 → 按域名过滤</strong>，点开 <code>icar.firefly.com.cn</code>，找到路径包含 <code>/api/2/rvs/vehicle/.../status</code> 且状态码为 <code>200</code> 的那条记录，点右上角分享/导出或「请求」页复制整段抓包文本。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">4</div>
+              <h3>一键粘贴到 FireflyMate</h3>
+              <p>
+                打开飞牛上的 <strong>FireflyMate → 系统设置</strong>，将整段抓包文本直接粘贴进「方式一：一键粘贴抓包文本」输入框，点击 <strong>「一键识别并连接」</strong>，系统会自动提取 Token、验证连通并自动推导历史行程接口。
+              </p>
+            </div>
+            <div class="card">
+              <div class="step-num">5</div>
+              <h3>一键拉取全部历史行程</h3>
+              <p>
+                连接成功后，切换到左侧 <strong>「行程轨迹」</strong> 页面，点击右上角 <strong>「一键同步全部历史行程」</strong>，提车至今的所有行程轨迹、速度曲线与官方能耗拆解会自动按月拉回你的飞牛 NAS！
+              </p>
+            </div>
+            <div class="card" style="border-color: rgba(212, 255, 0, 0.3);">
+              <div class="step-num" style="background: #10b981; color: #000;">★</div>
+              <h3>进阶：Stash 用户免重复抓包</h3>
+              <p>
+                如果你手机日常使用 <strong>Stash</strong>，在「系统设置」复制「方式二」的 <code>.stoverride</code> 覆写链接导入 Stash，以后每次打开 firefly App 都会自动无感续期 Token，彻底告别手动抓包！
+              </p>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top: 20px; background: rgba(16, 185, 129, 0.06); border-color: rgba(16, 185, 129, 0.25);">
+            <h3 style="color: #34d399; margin-bottom: 6px;">🛡️ 隐私与避坑提醒</h3>
+            <p style="font-size: 13px; color: #cbd5e1;">
+              1. 抓包文本中的 <code>Authorization: Bearer ...</code> 相当于你账号的临时登录凭证，<strong>请勿发到公开群聊或截图外泄</strong>，仅粘贴到你自己飞牛 NAS 的本地网页中。<br />
+              2. 若抓包后页面显示空白或无法打开网页，请检查是否完成了第 1 步中的「关于本机 → 证书信任设置」开关；抓完后记得停止 Stream 抓包。<br />
+              3. Token 失效时（通常数周后），重新重复第 2~4 步粘贴一次即可无缝恢复，已同步的历史行程数据会永久保留在本地 <code>data/fireflymate.db</code> 中。
+            </p>
+          </div>
         </div>
       </section>
     </main>
