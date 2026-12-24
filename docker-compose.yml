@@ -12,8 +12,15 @@ services:
       - FIREFLYMATE_DATA_DIR=/app/data
       - FIREFLYMATE_ADAPTER=firefly_app
       - FIREFLYMATE_VEHICLE_NAME=我的萤火虫 firefly
+      # 电池版本：42.1（磷酸铁锂，CLTC 420 km）或 60（三元锂，CLTC 560 km）。
+      # 默认按 42.1 起手，连接真车后会自动依车端数据改写成实际版本。
+      - FIREFLYMATE_BATTERY_PACK=42.1
       - FIREFLYMATE_BATTERY_KWH=42.1
       - FIREFLYMATE_CLTC_RANGE_KM=420
+      # 访问令牌：留空则首次启动自动生成随机强令牌，
+      # 并写入容器内 /app/data/access_token.txt（映射到宿主机 ./data/access_token.txt）。
+      # 想自己指定就填一个 >=16 位的随机串，例如：openssl rand -base64 32
+      - FIREFLYMATE_ACCESS_TOKEN=${FIREFLYMATE_ACCESS_TOKEN:-}
     volumes:
       - ./data:/app/data
     logging:

@@ -1,8 +1,42 @@
+const TOKEN_KEY = 'fireflymate_access_token'
+
+export function getAccessToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+export function setAccessToken(token: string): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token)
+    else localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // localStorage 不可用时静默降级
+  }
+}
+
+export class AuthError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AuthError'
+  }
+}
+
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
-    ...options,
-  })
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string>) || {}),
+  }
+  const token = getAccessToken()
+  if (token) headers['X-Access-Token'] = token
+
+  const res = await fetch(url, { ...options, headers })
+  if (res.status === 401) {
+    const txt = await res.text().catch(() => '')
+    throw new AuthError(txt || '需要访问令牌：请在「系统设置」中填入访问令牌')
+  }
   if (!res.ok) {
     const txt = await res.text()
     throw new Error(txt || `HTTP ${res.status}`)
@@ -30,6 +64,9 @@ export const api = {
     req<any>('/api/v1/charges', { method: 'POST', body: JSON.stringify(body) }),
   importChargeCapture: (raw_text: string) =>
     req<any>('/api/v1/charges/import-capture', { method: 'POST', body: JSON.stringify({ raw_text }) }),
+  syncAllCharges: (body?: any) =>
+    req<any>('/api/v1/charges/sync-all', { method: 'POST', body: JSON.stringify(body || {}) }),
+  getStashStatus: () => req<any>('/api/v1/charges/stash-status'),
   updateCharge: (id: number, body: any) =>
     req<any>(`/api/v1/charges/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteCharge: (id: number) => req<any>(`/api/v1/charges/${id}`, { method: 'DELETE' }),
@@ -39,6 +76,9 @@ export const api = {
   getSettings: () => req<any>('/api/v1/settings'),
   saveAdapter: (body: any) =>
     req<any>('/api/v1/settings/adapter', { method: 'PUT', body: JSON.stringify(body) }),
+  getBattery: () => req<any>('/api/v1/settings/battery'),
+  saveBattery: (body: any) =>
+    req<any>('/api/v1/settings/battery', { method: 'PUT', body: JSON.stringify(body) }),
   testAdapter: (body: any) =>
     req<any>('/api/v1/settings/adapter/test', { method: 'POST', body: JSON.stringify(body) }),
   parseCapture: (raw_text: string) =>
@@ -49,4 +89,6 @@ export const api = {
   createGeofence: (body: any) =>
     req<any>('/api/v1/settings/geofences', { method: 'POST', body: JSON.stringify(body) }),
   deleteGeofence: (id: number) => req<any>(`/api/v1/settings/geofences/${id}`, { method: 'DELETE' }),
+  rotateAccessToken: () => req<any>('/api/v1/settings/access-token/rotate', { method: 'POST' }),
+  revealAccessToken: () => req<any>('/api/v1/settings/access-token/reveal'),
 }

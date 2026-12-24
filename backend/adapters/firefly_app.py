@@ -7,6 +7,7 @@ import httpx
 from backend.adapters.base import BaseAdapter
 from backend.db import get_setting
 from backend.models import TirePressure, TireTemp, VehicleState, VehicleTelemetry
+from backend.security import allowed_upstream_hosts, is_allowed_upstream_host
 
 
 class FireflyTokenExpiredError(RuntimeError):
@@ -23,15 +24,67 @@ _FORBIDDEN_PATH_KEYWORDS = (
 
 
 def _assert_readonly_firefly_url(url: str, allowed_path_markers: tuple[str, ...]) -> None:
+    """严格只读守卫：主机白名单 + 路径关键词拦截 + 路径白名单。
+
+    P1 修复（SSRF）：原先只检查路径，不校验主机，
+    导致 https://evil.example.com/latest/meta/status 这类任意地址都能通过，
+    NAS 会被当成跳板去请求内网服务，并把 Authorization 头发过去。
+    现在必须命中官方域名白名单才放行。
+    """
     parsed = urlparse(url)
     if parsed.scheme not in ("https", "http"):
         raise ValueError("仅允许 HTTP(S) 只读查询地址")
+    host = (parsed.hostname or "").lower()
+    if not is_allowed_upstream_host(host):
+        raise ValueError(
+            f"安全策略拦截：主机 '{host}' 不在官方只读接口白名单内"
+            f"（允许：{', '.join(sorted(allowed_upstream_hosts()))}）"
+        )
     path_lower = parsed.path.lower()
     for bad in _FORBIDDEN_PATH_KEYWORDS:
         if bad in path_lower:
             raise ValueError(f"安全策略拦截：检测到疑似控车/写入路径关键词 '{bad}'，FireflyMate 仅允许只读查询")
     if not any(m in path_lower for m in allowed_path_markers):
         raise ValueError(f"安全策略拦截：URL 路径不在只读白名单 {allowed_path_markers} 内")
+
+
+def _parse_tire_pressure(tyre_s: dict[str, Any], *keys: str) -> Optional[float]:
+    """安全解析单轮胎压（bar）。
+
+    - 兼容 bar (0.5 ~ 5.0) 与 kPa (50 ~ 500，自动 ÷100 换算为 bar)；
+    - 过滤 TPMS 休眠/未就绪时的哨兵值（0、-1、255、65535、空串等）。
+    """
+    for k in keys:
+        raw = tyre_s.get(k)
+        if raw is None or raw == "":
+            continue
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if 50.0 <= v <= 500.0:
+            v = v / 100.0
+        if 0.5 <= v <= 5.0:
+            return round(v, 2)
+    return None
+
+
+def _parse_tire_temp(tyre_s: dict[str, Any], *keys: str) -> Optional[float]:
+    """安全解析单轮胎温（°C）。
+
+    过滤 CAN/TPMS 常见未就绪哨兵值（如 -40°C、-50°C、215°C、255°C、空串等）。
+    """
+    for k in keys:
+        raw = tyre_s.get(k)
+        if raw is None or raw == "":
+            continue
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if -35.0 <= v <= 120.0:
+            return round(v, 1)
+    return None
 
 
 def build_journey_url_from_status(status_url: str, status_payload: dict[str, Any]) -> str:
@@ -229,6 +282,8 @@ class FireflyAppAdapter(BaseAdapter):
             voltage_v=float(soc_s["charging_voltage"]) if soc_s.get("charging_voltage") is not None else None,
             current_a=float(soc_s["charging_current"]) if soc_s.get("charging_current") is not None else None,
             charging_energy_kwh=float(soc_s["chrg_eny"]) if soc_s.get("chrg_eny") is not None else None,
+            # 车端本次充电累计电量：充电过程中有效，结束后车端会清零
+            session_charge_kwh=float(soc_s["chrg_eny"]) if soc_s.get("chrg_eny") is not None else None,
             inside_temp_c=float(hvac_s["temperature"]) if hvac_s.get("temperature") is not None else None,
             outside_temp_c=float(hvac_s["outside_temperature"]) if hvac_s.get("outside_temperature") is not None else None,
             is_charging=is_charging,
@@ -245,16 +300,16 @@ class FireflyAppAdapter(BaseAdapter):
             camping_mode=bool(offcar_s.get("camping_mode") or 0),
             fota_version=fota_s.get("current_version"),
             tire_pressure=TirePressure(
-                fl=tyre_s.get("front_left_wheel_press_bar"),
-                fr=tyre_s.get("front_right_wheel_press_bar"),
-                rl=tyre_s.get("rear_left_wheel_press_bar"),
-                rr=tyre_s.get("rear_right_wheel_press_bar"),
+                fl=_parse_tire_pressure(tyre_s, "front_left_wheel_press_bar", "front_left_wheel_press", "frnt_le_whl_press_bar"),
+                fr=_parse_tire_pressure(tyre_s, "front_right_wheel_press_bar", "front_right_wheel_press", "frnt_ri_whl_press_bar"),
+                rl=_parse_tire_pressure(tyre_s, "rear_left_wheel_press_bar", "rear_left_wheel_press", "re_le_whl_press_bar"),
+                rr=_parse_tire_pressure(tyre_s, "rear_right_wheel_press_bar", "rear_right_wheel_press", "re_ri_whl_press_bar"),
             ),
             tire_temp=TireTemp(
-                fl=tyre_s.get("front_left_wheel_temp"),
-                fr=tyre_s.get("front_right_wheel_temp"),
-                rl=tyre_s.get("rear_left_wheel_temp"),
-                rr=tyre_s.get("rear_right_wheel_temp"),
+                fl=_parse_tire_temp(tyre_s, "front_left_wheel_temp", "frnt_le_whl_temp"),
+                fr=_parse_tire_temp(tyre_s, "front_right_wheel_temp", "frnt_ri_whl_temp"),
+                rl=_parse_tire_temp(tyre_s, "rear_left_wheel_temp", "re_le_whl_temp"),
+                rr=_parse_tire_temp(tyre_s, "rear_right_wheel_temp", "re_ri_whl_temp"),
             ),
             raw_source="firefly_app",
         )
@@ -339,6 +394,24 @@ class FireflyAppAdapter(BaseAdapter):
         if payload.get("result_code") != "success":
             return None
         return payload.get("data")
+
+    async def fetch_charge_order_list(self, list_url: str, authorization: Optional[str] = None) -> dict[str, Any]:
+        """严格只读查询 app.firefly.com.cn 官方充电订单列表（优先使用透传鉴权，否则回落到已保存鉴权）。"""
+        _assert_readonly_firefly_url(list_url, ("/charge/",))
+        headers = self._headers(for_gateway=False)
+        if authorization:
+            auth = authorization.strip()
+            headers["Authorization"] = auth if auth.lower().startswith("bearer ") else f"Bearer {auth}"
+        timeout = float(self._cfg().get("timeout_sec", 15))
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            resp = await client.get(list_url, headers=headers)
+            if resp.status_code in (401, 403):
+                raise FireflyTokenExpiredError(f"Firefly 充电订单列表接口鉴权失败 (HTTP {resp.status_code})，请在系统设置重新粘贴抓包更新签名")
+            resp.raise_for_status()
+            payload = resp.json()
+        if isinstance(payload, dict) and payload.get("result_code") not in (None, "success"):
+            raise RuntimeError(f"充电订单列表接口返回异常: {payload.get('message') or payload.get('debug_msg') or payload.get('result_code')}")
+        return payload
 
     async def fetch_charge_order(self, order_url: str, authorization: Optional[str] = None) -> dict[str, Any]:
         """严格只读查询 app.firefly.com.cn 官方充电订单详情"""

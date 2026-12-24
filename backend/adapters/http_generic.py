@@ -1,11 +1,13 @@
 from datetime import datetime
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
 from backend.adapters.base import BaseAdapter
 from backend.db import get_setting
 from backend.models import TirePressure, VehicleState, VehicleTelemetry
+from backend.security import allowed_upstream_hosts, is_allowed_upstream_host
 
 
 def extract_path(data: Any, path: str, default: Any = None) -> Any:
@@ -38,6 +40,14 @@ class GenericHTTPAdapter(BaseAdapter):
         method = (cfg.get("method") or "GET").upper()
         if method != "GET":
             raise ValueError("安全策略拦截：FireflyMate 仅允许只读 GET 请求，禁止写入或控车操作")
+        # P1 修复（SSRF）：通用适配器同样不得指向任意主机（含内网地址），
+        # 除非主机在官方白名单内或由 FIREFLYMATE_ALLOWED_HOSTS 显式放行。
+        host = (urlparse(url).hostname or "").lower()
+        if not is_allowed_upstream_host(host):
+            raise ValueError(
+                f"安全策略拦截：主机 '{host}' 不在允许的只读接口白名单内"
+                f"（允许：{', '.join(sorted(allowed_upstream_hosts()))}）"
+            )
         headers = cfg.get("headers") or {}
         timeout = float(cfg.get("timeout_sec", 10))
         fmap = cfg.get("field_map") or {}

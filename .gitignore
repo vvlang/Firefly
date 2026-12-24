@@ -10,3 +10,5 @@ frontend/dist/
 .venv/
 venv/
 .DS_Store
+
+.pytest_cache/

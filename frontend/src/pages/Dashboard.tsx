@@ -149,7 +149,17 @@ export const Dashboard: React.FC<Props> = ({ data, onRefresh, onGoSettings }) =>
               <BatteryCharging className="w-4 h-4 text-[#D4FF00]" />
               电量与双续航
             </span>
-            <span className="text-xs text-slate-400">{data?.battery_capacity_kwh ?? 42.1} kWh LFP</span>
+            <span className="text-xs text-slate-400 flex items-center gap-1.5">
+              {data?.battery_capacity_nominal_kwh ?? 42.1} kWh {data?.battery_chemistry_label ?? '磷酸铁锂'}
+              {data?.battery_capacity_measured_kwh && (
+                <span
+                  className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[10px]"
+                  title={`官方行程实测的电池可用容量 ${data.battery_capacity_measured_kwh} kWh（标称 ${data.battery_capacity_nominal_kwh} kWh，SOC 窗口只覆盖约 ${Math.round((data.battery_capacity_measured_kwh / (data.battery_capacity_nominal_kwh || 1)) * 100)}%）`}
+                >
+                  实测 {data.battery_capacity_measured_kwh} kWh
+                </span>
+              )}
+            </span>
           </div>
 
           <div className="flex items-center gap-5 my-2">
@@ -198,6 +208,14 @@ export const Dashboard: React.FC<Props> = ({ data, onRefresh, onGoSettings }) =>
               <div className="text-sm font-semibold text-white mt-0.5 flex items-center gap-1">
                 <Zap className="w-3.5 h-3.5 text-sky-400" />
                 {snap ? `${snap.power_kw.toFixed(1)} kW` : '--'}
+                {snap && !snap.is_charging && snap.power_kw < 0 && (
+                  <span
+                    className="text-[10px] font-normal text-slate-500"
+                    title="官方接口不提供行驶放电功率，此值为由 SOC 变化估算得出（充电时为车端实测值）"
+                  >
+                    估算
+                  </span>
+                )}
               </div>
             </div>
             <div className="bg-slate-900/70 rounded-xl p-2.5">

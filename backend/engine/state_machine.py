@@ -1,9 +1,10 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from backend.db import get_db, get_latest_snapshot, get_setting
 from backend.engine.geo import haversine_m, match_geofence, wgs84_to_gcj02
 from backend.models import VehicleTelemetry
+from backend.services.battery_profile import resolve_battery_capacity
 from backend.services.notifier import send_notification
 
 
@@ -15,7 +16,170 @@ class VehicleStateMachine:
         self._vampire_alerted_park_ids: set[int] = set()
 
     def _battery_kwh(self) -> float:
-        return float(get_setting("battery_capacity_kwh", 42.1))
+        """电池可用容量（kWh）。
+
+        取值优先级（见 backend/services/battery_profile.resolve_battery_capacity）：
+          1. 用户手动覆盖的值（明确意图，最高优先）；
+          2. 官方行程数据实测校准出的可用容量（比标称值准约 6%）；
+          3. 标称容量 × 可用系数估算（42.1 kWh 版实测系数 0.939，
+             60 kWh 三元锂版沿用同一系数，属未经验证的估算）。
+        """
+        return resolve_battery_capacity()[0]
+
+    @staticmethod
+    def _energy_by_power_integral(conn: Any, session_id: int) -> float:
+        """按功率曲线做梯形积分估算充入电量（kWh）。
+
+        用于校验车端上报的 chrg_eny 是否合理：
+        车端值与功率积分差距过大时说明其中一个不可信。
+        """
+        points = conn.execute(
+            "SELECT timestamp, power_kw FROM charge_points WHERE session_id = ? ORDER BY timestamp ASC",
+            (session_id,),
+        ).fetchall()
+        if len(points) < 2:
+            return 0.0
+        total = 0.0
+        for prev, cur in zip(points, points[1:]):
+            try:
+                dt_h = (
+                    datetime.fromisoformat(cur["timestamp"]) - datetime.fromisoformat(prev["timestamp"])
+                ).total_seconds() / 3600.0
+            except Exception:
+                continue
+            if dt_h <= 0:
+                continue
+            avg_kw = (float(prev["power_kw"] or 0) + float(cur["power_kw"] or 0)) / 2.0
+            total += avg_kw * dt_h
+        return round(total, 3)
+
+    @staticmethod
+    def _pick_charge_energy(
+        reported: Optional[float],
+        by_soc: float,
+        by_power: float,
+        battery_kwh: float,
+    ) -> float:
+        """在车端上报值、SOC 差推算、功率积分之间选出最合理的充入电量。
+
+        规则：
+          - 车端上报值优先（最准），但要与 SOC 差推算做量级校验；
+          - 车端值明显大于电池总容量（不可能）时视为异常，改用 SOC 差；
+          - 车端值缺失时用 SOC 差（此时功率积分仅作参考，充电桩功率读数常含损耗与波动）。
+        """
+        soc_energy = max(0.0, by_soc)
+        if reported is None:
+            return round(soc_energy, 2)
+        reported = float(reported)
+        if reported <= 0:
+            return round(soc_energy, 2)
+        # 车端值不可能超过电池总容量的 1.5 倍
+        if battery_kwh > 0 and reported > battery_kwh * 1.5:
+            return round(soc_energy, 2)
+        # 车端值与 SOC 差推算差异过大时（超过 3 倍且都大于 0），取两者较大值中的合理上限
+        if soc_energy > 0 and reported > soc_energy * 3:
+            if by_power > 0 and reported <= by_power * 1.3:
+                return round(reported, 2)
+            return round(soc_energy, 2)
+        return round(reported, 2)
+
+    @staticmethod
+    def _estimate_drive_power(conn: Any, telemetry: VehicleTelemetry) -> Optional[float]:
+        """估算行驶放电功率（返回负值表示放电，单位 kW）。
+
+        官方接口不提供行驶功率，只能由 SOC 随时间的变化率反推。
+        车端 SOC 粒度约 0.5%（≈0.21 kWh），相邻两帧差值噪声极大，
+        因此取最近一段时间的样本做最小二乘拟合：
+
+            soc(t) = a + b·t      →   功率 = -b × 电池容量
+
+        两个关键细节：
+          1. 样本按「时间」去重——车端 SOC 是阶梯状，同一时刻可能有多帧，
+             重复计数会把斜率放大；
+          2. 只保留行驶中的样本，并要求窗口覆盖足够长的时间跨度，
+             否则短窗口内的单次 0.5% 跳变会被外推成荒谬功率。
+
+        最后叠加物理约束：正常行驶约 3–30 kW，
+        超出合理区间的估计值一律丢弃（宁可显示 0，也不显示离谱数字）。
+        """
+        window_sec = 900  # 取最近 15 分钟样本
+        min_span_sec = 120  # 窗口至少要覆盖 2 分钟，否则斜率不可信
+        # 电池容量：与 _battery_kwh() 同一套优先级（覆盖 > 实测 > 标称估算）
+        battery_kwh = resolve_battery_capacity()[0]
+        try:
+            since_dt = telemetry.timestamp - timedelta(seconds=window_sec)
+            since = since_dt.isoformat(timespec="seconds")
+        except Exception:
+            return None
+
+        rows = conn.execute(
+            """
+            SELECT timestamp, soc, speed_kmh FROM vehicle_snapshots
+            WHERE timestamp >= ? AND timestamp <= ? AND soc IS NOT NULL
+            ORDER BY timestamp ASC
+            LIMIT 400
+            """,
+            (since, telemetry.timestamp.isoformat(timespec="seconds")),
+        ).fetchall()
+
+        # 按时间戳去重（同一时刻只保留最后一帧），并只保留行驶中的样本
+        by_ts: dict[str, float] = {}
+        for r in rows:
+            if (r["speed_kmh"] or 0) < 2.0:
+                continue
+            try:
+                datetime.fromisoformat(r["timestamp"])
+            except Exception:
+                continue
+            by_ts[r["timestamp"]] = float(r["soc"])
+
+        # 当前帧若尚未入库（首次估算），补上
+        now_key = telemetry.timestamp.isoformat(timespec="seconds")
+        by_ts[now_key] = float(telemetry.soc)
+
+        if len(by_ts) < 4:
+            return None
+
+        points = sorted(
+            (
+                ((datetime.fromisoformat(ts) - telemetry.timestamp).total_seconds() / 3600.0, soc)
+                for ts, soc in by_ts.items()
+            ),
+            key=lambda p: p[0],
+        )
+
+        # 若窗口内发生过充电或换电（相邻样本 SOC 跃升 > 2%），截断只保留断点之后的连续放电段
+        cut_idx = 0
+        for i in range(1, len(points)):
+            if points[i][1] - points[i - 1][1] > 2.0:
+                cut_idx = i
+        if cut_idx > 0:
+            points = points[cut_idx:]
+            if len(points) < 4:
+                return None
+
+        # 窗口必须覆盖足够长的时间跨度，否则不做估算
+        span_sec = (points[-1][0] - points[0][0]) * 3600.0
+        if span_sec < min_span_sec:
+            return None
+
+        n = len(points)
+        sum_t = sum(p[0] for p in points)
+        sum_s = sum(p[1] for p in points)
+        sum_tt = sum(p[0] * p[0] for p in points)
+        sum_ts = sum(p[0] * p[1] for p in points)
+        denom = n * sum_tt - sum_t * sum_t
+        if abs(denom) < 1e-12:
+            return None
+        slope = (n * sum_ts - sum_t * sum_s) / denom  # %/小时
+        if slope >= 0:
+            return None  # SOC 未下降 → 无法估算
+
+        est_kw = abs(slope) / 100.0 * battery_kwh
+        # 物理合理性约束：正常行驶 3–30 kW；超出说明拟合受噪声/停车帧污染
+        if not (2.0 <= est_kw <= 45.0):
+            return None
+        return round(-est_kw, 2)
 
     async def process(self, telemetry: VehicleTelemetry, emit_notifications: bool = True) -> dict[str, Any]:
         # 1. 统一坐标系为 GCJ-02（国内高德底图原生对齐）
@@ -61,18 +225,43 @@ class VehicleStateMachine:
                     if telemetry.state == "parked" and step_dist_m >= 35.0 and calc_speed >= 5.0:
                         telemetry.state = "driving"
 
-            # 行驶态若无原生放电功率，按 SOC 变化估算区间放电功率（负值表示放电）
+            # 行驶态功率：官方接口不提供行驶放电功率（charging_power 是充电功率，
+            # v2l_dischrg_pwr 是外放电功率），只能由 SOC 变化估算。
+            # 直接用相邻两帧差值会因 SOC 只有 0.5% 粒度而剧烈跳变
+            # （实测出现过 -57kW 这种荒谬值，或整段恒为 0），
+            # 因此改为：取最近一段时间的样本做最小二乘拟合求斜率，并做物理合理性约束。
             if (
                 (telemetry.state == "driving" or telemetry.speed_kmh >= 2.0)
                 and not telemetry.is_charging
                 and abs(telemetry.power_kw) < 0.05
-                and dt_sec >= 5.0
-                and prev["soc"] > telemetry.soc
             ):
-                delta_kwh = (prev["soc"] - telemetry.soc) / 100.0 * self._battery_kwh()
-                est_kw = delta_kwh / (dt_sec / 3600.0)
-                if 0.5 <= est_kw <= 140.0:
-                    telemetry.power_kw = round(-est_kw, 2)
+                with get_db() as power_conn:
+                    est_kw = self._estimate_drive_power(power_conn, telemetry)
+                if est_kw is not None:
+                    telemetry.power_kw = est_kw
+
+        # 1.8 TPMS 休眠保持：若本帧某轮的胎压/胎温未上报（None），沿用上一帧的有效值，避免驻车时闪烁成 --
+        if prev:
+            for attr, col in (
+                ("fl", "tire_fl"),
+                ("fr", "tire_fr"),
+                ("rl", "tire_rl"),
+                ("rr", "tire_rr"),
+            ):
+                if getattr(telemetry.tire_pressure, attr) is None and prev.get(col) is not None:
+                    val = float(prev[col])
+                    if 0.5 <= val <= 5.0:
+                        setattr(telemetry.tire_pressure, attr, val)
+            for attr, col in (
+                ("fl", "tire_temp_fl"),
+                ("fr", "tire_temp_fr"),
+                ("rl", "tire_temp_rl"),
+                ("rr", "tire_temp_rr"),
+            ):
+                if getattr(telemetry.tire_temp, attr) is None and prev.get(col) is not None:
+                    val = float(prev[col])
+                    if -35.0 <= val <= 120.0:
+                        setattr(telemetry.tire_temp, attr, val)
 
         # 2. 写入最新快照
         with get_db() as conn:
@@ -415,7 +604,17 @@ class VehicleStateMachine:
             start_dt = datetime.fromisoformat(sess["started_at"])
             duration_min = max(0.1, (t.timestamp - start_dt).total_seconds() / 60.0)
             soc_added = max(0.0, t.soc - sess["start_soc"])
-            energy_added = soc_added / 100.0 * self._battery_kwh()
+            energy_by_soc = soc_added / 100.0 * self._battery_kwh()
+
+            # 度数取值优先级：
+            #   1) 车端上报的本次充电累计电量 chrg_eny —— 车端自己算的，最准；
+            #   2) SOC 差 × 电池容量 —— 兜底（车端充电结束后会把 chrg_eny 清零）。
+            # 另用功率积分做上限校验，避免车端数据异常时写入离谱数值。
+            energy_by_power = self._energy_by_power_integral(conn, session_id)
+            energy_added = self._pick_charge_energy(
+                t.session_charge_kwh, energy_by_soc, energy_by_power, self._battery_kwh()
+            )
+
             stats = conn.execute(
                 "SELECT MAX(power_kw) AS max_p, AVG(power_kw) AS avg_p FROM charge_points WHERE session_id = ?",
                 (session_id,),
@@ -430,7 +629,7 @@ class VehicleStateMachine:
                 UPDATE charge_sessions SET
                     charge_type = ?, end_soc = ?, end_range_km = ?,
                     energy_added_kwh = ?, max_power_kw = ?, avg_power_kw = ?,
-                    duration_min = ?, cost_cny = ?
+                    duration_min = ?, cost_cny = ?, data_source = ?
                 WHERE id = ?
                 """,
                 (
@@ -442,6 +641,7 @@ class VehicleStateMachine:
                     round(avg_p, 2),
                     round(duration_min, 1),
                     round(cost_cny, 2),
+                    "vehicle" if t.session_charge_kwh else "estimated",
                     session_id,
                 ),
             )
@@ -458,7 +658,12 @@ class VehicleStateMachine:
             start_dt = datetime.fromisoformat(active["started_at"])
             duration_min = max(0.1, (t.timestamp - start_dt).total_seconds() / 60.0)
             soc_added = max(0.0, t.soc - active["start_soc"])
-            energy_added = soc_added / 100.0 * self._battery_kwh()
+            energy_by_soc = soc_added / 100.0 * self._battery_kwh()
+            energy_by_power = self._energy_by_power_integral(conn, session_id)
+            # 与充电过程中同一套取值逻辑：车端上报优先，SOC 差兜底
+            energy_added = self._pick_charge_energy(
+                t.session_charge_kwh, energy_by_soc, energy_by_power, self._battery_kwh()
+            )
             cost_cny = energy_added * active["price_per_kwh"]
 
             if soc_added < 0.3 and duration_min < 1.0:
@@ -470,7 +675,8 @@ class VehicleStateMachine:
                 UPDATE charge_sessions SET
                     ended_at = ?, status = 'completed',
                     end_soc = ?, end_range_km = ?,
-                    energy_added_kwh = ?, duration_min = ?, cost_cny = ?
+                    energy_added_kwh = ?, duration_min = ?, cost_cny = ?,
+                    data_source = ?
                 WHERE id = ?
                 """,
                 (
@@ -480,6 +686,7 @@ class VehicleStateMachine:
                     round(energy_added, 2),
                     round(duration_min, 1),
                     round(cost_cny, 2),
+                    "vehicle" if t.session_charge_kwh else "estimated",
                     session_id,
                 ),
             )

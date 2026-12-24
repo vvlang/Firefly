@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react'
 import {
+  BatteryCharging,
   Bell,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
+  KeyRound,
   MapPin,
   Plus,
   Plug,
@@ -14,7 +16,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react'
-import { api } from '../api/client'
+import { api, setAccessToken } from '../api/client'
 import { Geofence } from '../types'
 
 interface Props {
@@ -27,11 +29,15 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     poll_interval_active_sec: 12,
     poll_interval_idle_sec: 180,
     vehicle_name: '我的萤火虫 firefly',
-    battery_capacity_kwh: 42.1,
-    cltc_range_km: 420,
     firefly_config: { status_url: '', journey_url: '', authorization: '', user_agent: '' },
     webhook_token: '',
   })
+  const [batteryForm, setBatteryForm] = useState<any>({
+    battery_pack: 'auto',
+    battery_capacity_override_kwh: '',
+    cltc_range_km: '',
+  })
+  const [batteryInfo, setBatteryInfo] = useState<any>(null)
   const [notifyForm, setNotifyForm] = useState<any>({
     enabled: false,
     bark_url: '',
@@ -61,9 +67,16 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
   const [captureText, setCaptureText] = useState('')
   const [parsing, setParsing] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [hasAuthConfigured, setHasAuthConfigured] = useState(false)
+  const [tokenConfigured, setTokenConfigured] = useState(false)
+  const [currentToken, setCurrentToken] = useState<string>('')
+  const [tokenMsg, setTokenMsg] = useState<string>('')
 
-  const stashOverrideUrl = `${window.location.origin}/api/v1/settings/stash.stoverride`
   const isConfigured = !!(adapterForm.firefly_config?.status_url && adapterForm.firefly_config?.authorization)
+  // Stash 从手机拉取覆写文件时无法自定义请求头，令牌需随 URL 携带
+  const stashOverrideUrl = currentToken
+    ? `${window.location.origin}/api/v1/settings/stash.stoverride?token=${encodeURIComponent(currentToken)}`
+    : `${window.location.origin}/api/v1/settings/stash.stoverride`
 
   const load = async () => {
     const res = await api.getSettings()
@@ -73,8 +86,6 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
       poll_interval_active_sec: s.poll_interval_active_sec ?? 12,
       poll_interval_idle_sec: s.poll_interval_idle_sec ?? 180,
       vehicle_name: s.vehicle_name || '我的萤火虫 firefly',
-      battery_capacity_kwh: s.battery_capacity_kwh ?? 42.1,
-      cltc_range_km: s.cltc_range_km ?? 420,
       firefly_config: {
         status_url: '',
         journey_url: '',
@@ -82,8 +93,26 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
         user_agent: 'app_uni/2.11.1 (com.nio.fy; build:254; iOS 27.3.0) Alamofire/5.9.1',
         ...(s.firefly_config || {}),
       },
-      webhook_token: s.webhook_token || '',
+      // 访问令牌只保留「是否已配置」，绝不把服务端返回的掩码放进表单：
+      // 否则任何一次保存（包括只改昵称）都会把掩码回传，后端若不做识别就会把真令牌写坏
+      webhook_token: '',
     })
+    try {
+      const bat = await api.getBattery()
+      setBatteryInfo(bat)
+      setBatteryForm({
+        battery_pack: bat.battery_pack_user_set ? bat.battery_pack : 'auto',
+        battery_capacity_override_kwh:
+          bat.battery_capacity_override_kwh != null ? String(bat.battery_capacity_override_kwh) : '',
+        cltc_range_km: '',
+      })
+    } catch {
+      /* 电池接口不可用时不阻塞其它设置 */
+    }
+    // 服务端返回的是脱敏串；这里只记录「是否已配置」，不回填明文
+    const auth = String((s.firefly_config || {}).authorization || '')
+    setHasAuthConfigured(!!auth && auth.includes('*'))
+    setTokenConfigured(!!s.webhook_token && String(s.webhook_token).includes('*'))
     if (s.notify_config) setNotifyForm(s.notify_config)
     setFences(res.geofences || [])
   }
@@ -115,14 +144,54 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     }
   }
 
-  const copyText = (txt: string, tip: string) => {
-    navigator.clipboard?.writeText(txt)
-    setStatusMsg(tip)
+  /** 保存用载荷：令牌输入框留空 = 不修改，因此不提交该字段（避免空值被当成「清空」）。 */
+  const adapterPayload = () => {
+    const { webhook_token, ...rest } = adapterForm
+    const trimmed = String(webhook_token || '').trim()
+    return trimmed ? { ...rest, webhook_token: trimmed } : rest
   }
 
   const saveAdapter = async () => {
-    await api.saveAdapter(adapterForm)
-    setStatusMsg('车辆与高级配置已保存！')
+    try {
+      const payload = adapterPayload()
+      await api.saveAdapter(payload)
+      // 手动换了令牌：本地立即换成新值，否则下一次请求会带着旧令牌 401
+      if ((payload as any).webhook_token) {
+        setAccessToken((payload as any).webhook_token)
+        setAdapterForm({ ...adapterForm, webhook_token: '' })
+      }
+      setStatusMsg('车辆与高级配置已保存！')
+      await onUpdated()
+    } catch (e: any) {
+      setStatusMsg(`❌ 保存失败：${e?.message || e}`)
+    }
+  }
+
+  const saveBattery = async () => {
+    const overrideRaw = String(batteryForm.battery_capacity_override_kwh ?? '').trim()
+    const body: any = { battery_pack: batteryForm.battery_pack }
+    if (overrideRaw === '') {
+      body.battery_capacity_override_kwh = null
+    } else {
+      const num = Number(overrideRaw)
+      if (!Number.isFinite(num) || num < 10 || num > 150) {
+        setStatusMsg('❌ 可用容量需在 10 ~ 150 kWh 之间')
+        return
+      }
+      body.battery_capacity_override_kwh = num
+    }
+    const cltcRaw = String(batteryForm.cltc_range_km ?? '').trim()
+    if (cltcRaw !== '') {
+      const num = Number(cltcRaw)
+      if (!Number.isFinite(num) || num < 100 || num > 1200) {
+        setStatusMsg('❌ CLTC 续航需在 100 ~ 1200 km 之间')
+        return
+      }
+      body.cltc_range_km = num
+    }
+    const res = await api.saveBattery(body)
+    setBatteryInfo(res)
+    setStatusMsg('电池设置已保存！')
     await onUpdated()
   }
 
@@ -149,6 +218,31 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     await api.saveNotifications(notifyForm)
     const res = await api.testNotification()
     setStatusMsg(res.sent ? `✅ 测试推送已发送至：${res.channels.join(', ')}` : `⚠️ 未发送：${res.reason || res.errors?.join('; ')}`)
+  }
+
+  const handleRotateToken = async () => {
+    if (!window.confirm('重新生成后，旧令牌立即失效，Stash 覆写链接与手机端配置需要同步更新。确定继续？')) return
+    try {
+      const res = await api.rotateAccessToken()
+      const token = res.token || ''
+      // 本地立即换成新令牌，否则接下来的请求仍带旧令牌会 401、页面被门禁页顶掉
+      if (token) setAccessToken(token)
+      setCurrentToken(token)
+      setTokenMsg(res.message || '新令牌已生成。')
+      await load()
+    } catch (e: any) {
+      setTokenMsg(`❌ 轮换失败：${e?.message || e}`)
+    }
+  }
+
+  const handleShowToken = async () => {
+    try {
+      const res = await api.revealAccessToken()
+      setCurrentToken(res.token || '')
+      setTokenMsg('令牌已显示，请立即复制保存。出于安全考虑不会自动隐藏，请勿分享。')
+    } catch (e: any) {
+      setTokenMsg(`读取失败：${e.message}`)
+    }
   }
 
   const addFence = async (e: React.FormEvent) => {
@@ -257,9 +351,18 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
               方式二：iOS Stash 无感自动续期（打开 App 即自动同步）
             </div>
             <button
-              onClick={() =>
-                copyText(stashOverrideUrl, '已复制 Stash 覆写链接！打开 Stash → 覆写 → 从 URL 下载 并粘贴启用即可。')
-              }
+              onClick={async () => {
+                try {
+                  const res = await api.revealAccessToken()
+                  const token = res.token || ''
+                  const url = `${window.location.origin}/api/v1/settings/stash.stoverride?token=${encodeURIComponent(token)}`
+                  await navigator.clipboard?.writeText(url)
+                  setCurrentToken(token)
+                  setTokenMsg('已复制带令牌的 Stash 覆写链接。令牌只存在于你的设备与 NAS 之间，请勿转发。')
+                } catch (e: any) {
+                  setTokenMsg(`获取令牌失败：${e.message}`)
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#D4FF00] text-black text-xs font-semibold hover:brightness-95"
             >
               <Copy className="w-3.5 h-3.5" />
@@ -352,6 +455,7 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
                   <input
                     type="password"
                     value={adapterForm.firefly_config.authorization}
+                    placeholder={hasAuthConfigured ? '已配置（留空或保持掩码即不改动）' : '粘贴抓包中的 Bearer Token'}
                     onChange={(e) =>
                       setAdapterForm({
                         ...adapterForm,
@@ -362,12 +466,21 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-slate-400">同步安全密钥 (Stash / Webhook)</label>
+                  <label className="text-xs text-slate-400">访问令牌 / 同步密钥（同一令牌，Stash 与 Webhook 共用）</label>
                   <input
+                    type="password"
                     value={adapterForm.webhook_token}
+                    placeholder={
+                      tokenConfigured
+                        ? '已配置（留空 = 不修改；更换请用下方「重新生成令牌」）'
+                        : '留空 = 不修改；可粘贴 ≥16 位随机串'
+                    }
                     onChange={(e) => setAdapterForm({ ...adapterForm, webhook_token: e.target.value })}
                     className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-300 font-mono"
                   />
+                  <div className="text-[11px] text-slate-500 mt-1">
+                    令牌不能为空：清空会让所有接口 401（包括本页面）。如需更换，请使用「重新生成令牌」。
+                  </div>
                 </div>
               </div>
               <div className="flex justify-end">
@@ -384,7 +497,164 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
         </div>
       </div>
 
-      {/* 2. Notifications */}
+      {/* 2. 电池版本与容量 */}
+      <div className="card-glass p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-white flex items-center gap-2">
+            <BatteryCharging className="w-4 h-4 text-[#D4FF00]" />
+            电池版本与容量
+          </h2>
+          {batteryInfo && (
+            <span className="text-xs text-slate-400">
+              当前：{batteryInfo.battery_pack_label} · 生效容量{' '}
+              <span className="text-[#D4FF00] font-medium">
+                {batteryInfo.battery_capacity_effective_kwh} kWh
+              </span>
+              <span className="ml-1 text-slate-500">
+                {batteryInfo.battery_capacity_source === 'override'
+                  ? '（手动指定）'
+                  : batteryInfo.battery_capacity_source === 'measured'
+                    ? '（官方行程实测）'
+                    : '（按标称估算）'}
+              </span>
+            </span>
+          )}
+        </div>
+
+        <div className="text-xs text-slate-400 leading-relaxed space-y-1">
+          <p>
+            萤火虫有 <span className="text-slate-200">42.1 kWh 磷酸铁锂</span>（CLTC 420 km）与{' '}
+            <span className="text-slate-200">60 kWh 三元锂</span>（CLTC 560 km）两款电池。
+            默认自动识别：车端表显续航 ÷ SOC% 得到满电 CLTC 续航，约 420 km 判为 42.1 版、约 560 km 判为 60 版。
+          </p>
+          <p>
+            可用容量不是标称值 —— 车端 SOC 窗口只覆盖电池的一部分，
+            官方行程数据反推出来约为标称值的 94%，系统会自动用实测值换算能耗与功率。
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="text-xs text-slate-400">电池版本</label>
+            <select
+              value={batteryForm.battery_pack}
+              onChange={(e) => setBatteryForm({ ...batteryForm, battery_pack: e.target.value })}
+              className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="auto">自动识别（推荐）</option>
+              <option value="42.1">42.1 kWh 磷酸铁锂</option>
+              <option value="60">60 kWh 三元锂</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-slate-400">可用容量手动覆盖 (kWh)</label>
+            <input
+              type="number"
+              step="0.01"
+              value={batteryForm.battery_capacity_override_kwh}
+              placeholder={
+                batteryInfo?.battery_capacity_measured_kwh
+                  ? `留空 = 用实测 ${batteryInfo.battery_capacity_measured_kwh}`
+                  : '留空 = 自动'
+              }
+              onChange={(e) =>
+                setBatteryForm({ ...batteryForm, battery_capacity_override_kwh: e.target.value })
+              }
+              className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200"
+            />
+          </div>
+          <div>
+            <label className="text-xs text-slate-400">CLTC 续航覆盖 (km)</label>
+            <input
+              type="number"
+              value={batteryForm.cltc_range_km}
+              placeholder={batteryInfo ? `留空 = 用 ${batteryInfo.cltc_range_km}` : '留空 = 自动'}
+              onChange={(e) => setBatteryForm({ ...batteryForm, cltc_range_km: e.target.value })}
+              className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200"
+            />
+          </div>
+        </div>
+
+        {batteryInfo?.battery_pack_detected && (
+          <div className="text-xs text-slate-500">
+            自动识别结果：
+            <span className="text-slate-300">{batteryInfo.battery_pack_label}</span>
+            {batteryInfo.battery_pack_user_set && '（已被手动锁定）'}
+          </div>
+        )}
+
+        <div className="flex justify-end">
+          <button
+            onClick={saveBattery}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#D4FF00] text-black font-semibold text-xs"
+          >
+            <Save className="w-3.5 h-3.5" />
+            保存电池设置
+          </button>
+        </div>
+      </div>
+
+      {/* 3. Access Security */}
+      <div className="card-glass p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-white flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#D4FF00]" />
+            访问安全（访问令牌）
+          </h2>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleRotateToken}
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700"
+            >
+              重新生成令牌
+            </button>
+            <button
+              onClick={handleShowToken}
+              className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-[#D4FF00] text-black font-semibold text-xs"
+            >
+              <KeyRound className="w-3.5 w-3.5" />
+              查看当前令牌
+            </button>
+          </div>
+        </div>
+
+        <div className="text-xs text-slate-400 leading-relaxed space-y-1.5">
+          <p>所有管理接口都需要访问令牌；Stash 推送使用同一个令牌（X-Sync-Token）。浏览器端已保存的令牌存放在本机 localStorage。</p>
+          <p className="text-slate-500">
+            令牌也可从 NAS 上的 <code className="font-mono text-slate-400">data/access_token.txt</code> 读取，
+            或在 compose 中用 <code className="font-mono text-slate-400">FIREFLYMATE_ACCESS_TOKEN</code> 固定指定。
+          </p>
+        </div>
+
+        {currentToken && (
+          <div className="bg-slate-900/70 border border-[#D4FF00]/30 rounded-xl p-3.5 space-y-2">
+            <div className="text-xs text-slate-400">当前访问令牌（请立即复制保存，关闭后不再显示）</div>
+            <div className="flex items-center gap-2">
+              <code className="flex-1 min-w-0 text-xs text-[#D4FF00] font-mono break-all bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+                {currentToken}
+              </code>
+              <button
+                onClick={() => {
+                  navigator.clipboard?.writeText(currentToken)
+                  setStatusMsg('访问令牌已复制到剪贴板')
+                }}
+                className="px-2.5 py-2 rounded-lg bg-slate-800 text-slate-200 hover:bg-slate-700 shrink-0"
+                title="复制令牌"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tokenMsg && (
+          <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+            {tokenMsg}
+          </div>
+        )}
+      </div>
+
+      {/* 4. Notifications */}
       <div className="card-glass p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
@@ -474,7 +744,7 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
         </div>
       </div>
 
-      {/* 3. Geofences */}
+      {/* 5. Geofences */}
       <div className="card-glass p-5 space-y-4">
         <h2 className="text-base font-semibold text-white flex items-center gap-2">
           <MapPin className="w-4 h-4 text-emerald-400" />

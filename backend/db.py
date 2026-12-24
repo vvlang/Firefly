@@ -8,6 +8,7 @@ from backend.config import (
     DB_PATH,
     DEFAULT_ADAPTER,
     DEFAULT_BATTERY_CAPACITY_KWH,
+    DEFAULT_BATTERY_PACK,
     DEFAULT_CLTC_RANGE_KM,
     DEFAULT_VEHICLE_NAME,
 )
@@ -220,7 +221,8 @@ def init_db() -> None:
                 longitude REAL NOT NULL DEFAULT 0,
                 location_name TEXT DEFAULT '未知充电点',
                 outside_temp_c REAL,
-                notes TEXT DEFAULT ''
+                notes TEXT DEFAULT '',
+                data_source TEXT DEFAULT 'estimated'
             );
             CREATE INDEX IF NOT EXISTS idx_charges_started ON charge_sessions(started_at DESC);
 
@@ -289,6 +291,8 @@ def init_db() -> None:
             ("operator_name", "TEXT DEFAULT ''"),
             ("spot_name", "TEXT DEFAULT ''"),
             ("charge_model", "TEXT DEFAULT ''"),
+            # 数据来源标记：official=官方订单实测，vehicle=车端遥测实测，estimated=由SOC推算估算
+            ("data_source", "TEXT DEFAULT 'estimated'"),
         ]:
             if col not in existing_charge_cols:
                 conn.execute(f"ALTER TABLE charge_sessions ADD COLUMN {col} {col_def}")
@@ -301,7 +305,9 @@ def init_db() -> None:
             "poll_interval_active_sec": 12,
             "poll_interval_idle_sec": 180,
             "vehicle_name": DEFAULT_VEHICLE_NAME,
+            "battery_pack": DEFAULT_BATTERY_PACK,
             "battery_capacity_kwh": DEFAULT_BATTERY_CAPACITY_KWH,
+            "battery_chemistry": "LFP",
             "cltc_range_km": DEFAULT_CLTC_RANGE_KM,
             "firefly_config": DEFAULT_FIREFLY_CONFIG,
             "http_config": DEFAULT_HTTP_CONFIG,

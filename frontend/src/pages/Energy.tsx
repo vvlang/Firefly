@@ -10,6 +10,13 @@ const TYPE_LABEL: Record<string, { text: string; cls: string }> = {
   swap: { text: '蔚来换电', cls: 'bg-emerald-500/20 text-emerald-300' },
 }
 
+const ACTION_LABEL: Record<string, string> = {
+  created: '新增',
+  merged: '融合',
+  updated: '更新',
+  skipped: '已存在',
+}
+
 export const Energy: React.FC = () => {
   const [filter, setFilter] = useState('')
   const [items, setItems] = useState<ChargeSession[]>([])
@@ -20,6 +27,17 @@ export const Energy: React.FC = () => {
   const [importText, setImportText] = useState('')
   const [importing, setImporting] = useState(false)
   const [importMsg, setImportMsg] = useState<string | null>(null)
+  const [importRows, setImportRows] = useState<any[]>([])
+  const [importPending, setImportPending] = useState<any[]>([])
+  const [stashStatus, setStashStatus] = useState<any>(null)
+
+  const refreshStashStatus = async () => {
+    try {
+      setStashStatus(await api.getStashStatus())
+    } catch {
+      /* 忽略 */
+    }
+  }
   const [form, setForm] = useState({
     charge_type: 'swap',
     location_name: '蔚来换电站',
@@ -53,19 +71,51 @@ export const Energy: React.FC = () => {
   }
 
   const handleImport = async () => {
+    setImporting(true)
+    setImportMsg(null)
+    setImportRows([])
+    setImportPending([])
+    try {
+      const res = await api.syncAllCharges()
+      if (res.ok && res.summary) {
+        const sm = res.summary
+        const failNote = sm.failed ? `，失败 ${sm.failed} 笔` : ''
+        const pendNote = sm.pending ? `，待补详情 ${sm.pending} 笔` : ''
+        setImportRows(res.results || [])
+        setImportPending(res.pending || [])
+        setImportMsg(
+          `✅ 自动同步完成：共 ${sm.total} 笔，新增 ${sm.created} / 更新 ${sm.updated} / 融合 ${sm.merged}${failNote}${pendNote} · 合计 ${sm.energy_kwh} kWh · ¥${Number(sm.cost_cny).toFixed(2)}`
+        )
+        await load(filter)
+      } else {
+        setImportMsg(`❌ 同步失败：${res.error}`)
+      }
+    } catch (e: any) {
+      setImportMsg(`❌ 同步失败：${e.message}`)
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const handleBatchImport = async () => {
     if (!importText.trim()) return
     setImporting(true)
     setImportMsg(null)
+    setImportRows([])
+    setImportPending([])
     try {
       const res = await api.importChargeCapture(importText)
-      if (res.ok && res.session) {
-        const actionLabel = res.action === 'created' ? '新增入账' : res.action === 'merged' ? '已融合补全' : '已更新'
+      if (res.ok && res.summary) {
+        const sm = res.summary
+        const failNote = sm.failed ? `，失败 ${sm.failed} 笔` : ''
+        const pendNote = sm.pending ? `，待补详情 ${sm.pending} 笔` : ''
+        setImportRows(res.results || [])
+        setImportPending(res.pending || [])
         setImportMsg(
-          `✅ ${actionLabel}：${res.session.location_name} · ${res.session.energy_added_kwh} kWh · ¥${Number(res.session.cost_cny).toFixed(2)}`
+          `✅ 批量导入完成：共 ${sm.total} 笔，新增 ${sm.created} / 更新 ${sm.updated} / 融合 ${sm.merged} / 跳过 ${sm.skipped}${failNote}${pendNote} · 合计 ${sm.energy_kwh} kWh · ¥${Number(sm.cost_cny).toFixed(2)}`
         )
         setImportText('')
-        setShowImport(false)
-        await load(filter, res.session.id)
+        await load(filter)
       } else {
         setImportMsg(`❌ 导入失败：${res.error}`)
       }
@@ -100,6 +150,7 @@ export const Energy: React.FC = () => {
 
   useEffect(() => {
     load(filter)
+    refreshStashStatus()
   }, [filter])
 
   const totalKwh = items.reduce((s, i) => s + i.energy_added_kwh, 0)
@@ -117,7 +168,7 @@ export const Energy: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-white">充电与换电账本</h1>
-          <p className="text-xs text-slate-400 mt-1">支持自动识别快充/家充/换电，及一键导入 firefly 官方充电订单（含电费与服务费拆解）</p>
+          <p className="text-xs text-slate-400 mt-1">支持自动识别快充/家充/换电，一键导入全部 firefly 官方充电订单（含电费与服务费拆解），并可由车况抓包还原最近一次充电时段</p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
@@ -128,7 +179,7 @@ export const Energy: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[#D4FF00] border border-[#D4FF00]/30 font-semibold text-sm"
           >
             <FileDown className="w-4 h-4" />
-            导入官方订单
+            导入充电信息
           </button>
           <button
             onClick={() => {
@@ -156,29 +207,40 @@ export const Energy: React.FC = () => {
         </div>
       )}
 
-      {/* Import Official Charge Order Panel */}
+      {/* Import Official Charge Orders Panel */}
       {showImport && (
         <div className="card-glass p-4 space-y-3 border-[#D4FF00]/30">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="text-sm font-semibold text-white">一键导入官方充电订单（Stream 抓包 / JSON）</div>
+              <div className="text-sm font-semibold text-white">一键导入所有充电信息</div>
               <div className="text-xs text-slate-400 mt-0.5">
-                在 Stream 中复制包含 <code className="text-slate-300">app.firefly.com.cn/.../charge/order/...</code> 的整段抓包文本粘贴到下方，系统自动解析充电度数、电费、服务费、站名与桩位并幂等入账（严格只读，也可通过 Stash 覆写自动同步）。
+                可一次粘贴多段抓包（单笔订单详情 / 订单列表响应 / 车况 status），系统会递归找出其中
+                <strong className="text-slate-300"> 全部 </strong>
+                订单逐笔幂等入账；车况抓包还能还原「最近一次充电时段」。官方接口对完整 URL 签名，服务端无法自行翻页，
+                想要全量请在手机 App 翻页后由 Stash 自动推送，或把多段抓包合并粘贴。
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                onClick={handleImport}
-                disabled={importing || !importText.trim()}
-                className="px-4 py-1.5 rounded-xl bg-[#D4FF00] text-black font-semibold text-xs disabled:opacity-50"
-              >
-                {importing ? '导入中...' : '识别并入账'}
-              </button>
               <button
                 onClick={() => setShowImport(false)}
                 className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 text-xs"
               >
                 取消
+              </button>
+              <button
+                onClick={handleImport}
+                disabled={importing}
+                title="原样重放系统设置里已保存的官方订单地址（仅抓到过的那几页）"
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium disabled:opacity-50"
+              >
+                {importing ? '同步中...' : '自动同步已保存地址'}
+              </button>
+              <button
+                onClick={handleBatchImport}
+                disabled={importing || !importText.trim()}
+                className="px-4 py-1.5 rounded-xl bg-[#D4FF00] text-black font-semibold text-xs disabled:opacity-50"
+              >
+                {importing ? '导入中...' : '一键导入全部'}
               </button>
             </div>
           </div>
@@ -186,9 +248,98 @@ export const Energy: React.FC = () => {
             rows={4}
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
-            placeholder="在此粘贴包含 app.firefly.com.cn/cas/app/api/v1/charge/order/... 的 Stream 抓包全文或响应 JSON..."
+            placeholder="在此粘贴包含 app.firefly.com.cn/cas/app/api/v1/charge/... 的 Stream 抓包全文或响应 JSON（可多段直接拼接）；也可粘贴 icar.firefly.com.cn 车况抓包以还原最近一次充电时段..."
             className="w-full bg-slate-950/90 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 font-mono focus:border-[#D4FF00] outline-none"
           />
+          {importRows.length > 0 && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 divide-y divide-slate-800/70 max-h-56 overflow-y-auto">
+              {importRows.map((r, idx) => (
+                <div key={`${r.order_id}-${idx}`} className="px-3 py-2 flex items-center gap-3 text-xs">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[11px] shrink-0 ${
+                      r.action === 'created'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : r.action === 'merged'
+                        ? 'bg-sky-500/15 text-sky-300'
+                        : r.action === 'updated'
+                        ? 'bg-slate-700/60 text-slate-300'
+                        : 'bg-amber-500/15 text-amber-300'
+                    }`}
+                  >
+                    {ACTION_LABEL[r.action] || r.action}
+                  </span>
+                  <span className="text-slate-200 truncate flex-1 min-w-0">{r.location_name || '车端充电时段'}</span>
+                  <span className="text-slate-500 font-mono shrink-0">{r.order_id || '—'}</span>
+                  <span className="text-[#D4FF00] shrink-0 tabular-nums">
+                    {r.energy_kwh != null ? `${Number(r.energy_kwh).toFixed(2)} kWh` : '—'}
+                  </span>
+                  <span className="text-white shrink-0 tabular-nums">
+                    {r.cost_cny != null ? `¥${Number(r.cost_cny).toFixed(2)}` : '—'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {importPending.length > 0 && (
+            <div className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+              {importPending.length} 笔订单字段不全（官方接口签名覆盖 path，服务端无法拼接其它订单的详情地址）：
+              {importPending.slice(0, 5).map((p) => p.order_id).join('、')}
+              {importPending.length > 5 ? ' 等' : ''}。补一份该订单的详情抓包后再次导入即可补全。
+            </div>
+          )}
+
+          {/* Stash 自动捕获（路线 A）：拿全量订单的唯一方式 */}
+          <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.06] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-sky-200 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5" />
+                Stash 自动捕获（拿全量订单）
+              </div>
+              <button
+                onClick={refreshStashStatus}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] hover:bg-slate-700"
+              >
+                刷新状态
+              </button>
+            </div>
+            <div className="text-[11px] text-slate-300 leading-relaxed">
+              官方接口对完整 URL 签名，服务端无法自己翻页。请在 Stash 启用 FireflyMate 覆写后，
+              打开 firefly App 的<strong className="text-slate-200">充电记录列表并向下翻页</strong>——
+              每一页的响应体都会自动推送到这台 NAS 并逐笔入账。翻过的页数就是抓到的订单数。
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+              <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-2">
+                <div className="text-slate-500">已捕获订单</div>
+                <div className="text-sky-300 font-semibold text-sm mt-0.5">
+                  {stashStatus?.captured_orders ?? 0}
+                </div>
+              </div>
+              <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-2">
+                <div className="text-slate-500">捕获批次</div>
+                <div className="text-sky-300 font-semibold text-sm mt-0.5">
+                  {stashStatus?.captured_batches ?? 0}
+                </div>
+              </div>
+              <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-2">
+                <div className="text-slate-500">已登记地址</div>
+                <div className="text-sky-300 font-semibold text-sm mt-0.5">
+                  {(stashStatus?.detail_urls ?? 0) + (stashStatus?.list_urls ?? 0)}
+                </div>
+              </div>
+              <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-2.5 py-2">
+                <div className="text-slate-500">最近捕获</div>
+                <div className="text-sky-300 font-semibold text-sm mt-0.5">
+                  {stashStatus?.last_captured_at ? stashStatus.last_captured_at.replace('T', ' ').slice(5) : '--'}
+                </div>
+              </div>
+            </div>
+            {(!stashStatus || !stashStatus.captured_orders) && (
+              <div className="text-[11px] text-amber-300/90">
+                还没有捕获到订单。若已装好覆写，请确认 Stash 已开启 MITM、覆写已启用，
+                然后在 firefly App 里进入充电记录并下拉翻一页。
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -333,6 +484,12 @@ export const Energy: React.FC = () => {
                     {c.external_order_id && (
                       <span className="px-1.5 py-0.5 rounded bg-[#D4FF00]/10 text-[#D4FF00] text-[11px]">官方订单</span>
                     )}
+                    {!c.external_order_id && c.data_source === 'vehicle' && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 text-[11px]">车端实测</span>
+                    )}
+                    {!c.external_order_id && c.data_source === 'estimated' && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[11px]">估算</span>
+                    )}
                   </div>
                   <div className="grid grid-cols-4 gap-2 text-xs pt-2 border-t border-slate-800/80">
                     <div>
@@ -376,11 +533,13 @@ export const Energy: React.FC = () => {
               )}
             </div>
 
-            {selected && (selected.external_order_id || selected.electricity_price != null || selected.spot_name) && (
+            {selected && (
               <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-2.5 text-xs">
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                   <div>
-                    <div className="text-slate-400">实付总额</div>
+                    <div className="text-slate-400">
+                      {selected.data_source === 'official' ? '实付总额' : '估算费用'}
+                    </div>
                     <div className="text-lg font-bold text-white mt-0.5">¥{selected.cost_cny.toFixed(2)}</div>
                   </div>
                   <div>
@@ -405,6 +564,11 @@ export const Energy: React.FC = () => {
                   </div>
                   {selected.external_order_id && (
                     <div className="text-[11px] text-slate-500 font-mono">订单号：{selected.external_order_id}</div>
+                  )}
+                  {!selected.external_order_id && (
+                    <div className="text-[11px] text-amber-300/85">
+                      非官方订单：度数为车端实测，费用按围栏单价估算（实际以充电桩账单为准）。
+                    </div>
                   )}
                 </div>
               </div>

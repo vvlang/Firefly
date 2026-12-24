@@ -3,6 +3,7 @@ import logging
 from datetime import datetime
 from typing import Any, Optional
 
+from backend.adapters.charge_capture import estimate_battery_capacity_from_trip
 from backend.adapters.firefly_app import FireflyAppAdapter, FireflyTokenExpiredError
 from backend.adapters.http_generic import GenericHTTPAdapter
 from backend.adapters.simulator import FireflySimulatorAdapter
@@ -10,6 +11,7 @@ from backend.adapters.webhook import WebhookAdapter
 from backend.db import get_db, get_setting, set_setting
 from backend.engine.state_machine import VehicleStateMachine
 from backend.models import VehicleTelemetry
+from backend.services.battery_profile import apply_pack, detect_pack
 from backend.services.notifier import send_notification
 
 logger = logging.getLogger(__name__)
@@ -89,6 +91,10 @@ class CollectorService:
 
         try:
             telemetry = await adapter.fetch()
+            # 电池版本识别：车端 SOC + 表显续航 → 满电 CLTC 续航 → 判定 42.1 / 60 kWh 版本
+            # 充电时表显续航可能含充电预估，线性关系不成立，跳过
+            if adapter_name == "firefly_app" and not telemetry.is_charging:
+                self._detect_battery_pack(telemetry.soc, telemetry.est_range_km)
             res = await self.state_machine.process(telemetry, emit_notifications=True)
             self.last_poll_at = datetime.now().isoformat(timespec="seconds")
             self.last_error = None
@@ -146,6 +152,49 @@ class CollectorService:
             detail = await adapter.fetch_journey_detail(ext_id)
         self._upsert_journey_record(detail or j)
 
+    def _calibrate_battery_capacity(self, trip: dict[str, Any]) -> Optional[float]:
+        """用官方行程数据校准电池可用容量，并持久化到设置。
+
+        官方行程的 start_dump_energy / end_dump_energy 是电池剩余的可用能量（kWh），
+        与同期 SOC 严格线性：可用容量 = dump_energy ÷ (soc/100)。
+        实测同一次行程起点/终点分别算出 39.52 / 39.55 kWh，一致性很好。
+
+        标称容量（如 42.1 kWh）会系统性高估约 6%，用它反推的能耗与功率都会偏高。
+        这里只写实测值 battery_capacity_measured_kwh，不再覆盖标称容量
+        （标称容量代表电池版本设计值，与实测可用容量是两个不同的量）。
+        生效容量的优先级由 resolve_battery_capacity 统一裁决。
+        """
+        capacity = estimate_battery_capacity_from_trip(trip)
+        if capacity is None:
+            return None
+        measured = get_setting("battery_capacity_measured_kwh", None)
+        # 已有实测值且与新值接近（±2%）→ 不更新，避免抖动
+        if measured is not None:
+            try:
+                if abs(float(measured) - capacity) / capacity <= 0.02:
+                    return float(measured)
+            except (TypeError, ValueError):
+                pass
+        set_setting("battery_capacity_measured_kwh", capacity)
+        return capacity
+
+    def _detect_battery_pack(self, soc: float, remaining_range_km: float) -> Optional[str]:
+        """根据车端 SOC + 表显续航识别电池版本（42.1 kWh 磷酸铁锂 / 60 kWh 三元锂）。
+
+        满电 CLTC 续航 = remaining_range ÷ (soc/100)，实测该值对本车恒为 ~420 km，
+        对应 42.1 kWh 版本；60 kWh 版本应为 ~560 km。
+        用户手动指定过版本时不覆盖。
+        """
+        if get_setting("battery_pack_user_set", False):
+            return None
+        pack = detect_pack(soc, remaining_range_km)
+        if pack is None:
+            return None
+        if get_setting("battery_pack_detected", None) != pack:
+            set_setting("battery_pack_detected", pack)
+        apply_pack(pack)
+        return pack
+
     def _upsert_journey_record(self, j: dict[str, Any]) -> bool:
         """将官方行程（摘要或含逐秒 track 的详情）幂等写入 trips & trip_points，返回是否新写入或补全"""
         ext_id = str(j.get("trip_id") or j.get("journey_id") or "").strip()
@@ -175,6 +224,10 @@ class CollectorService:
         consumption = float(j.get("trip_average_drive_consum") or 0.0)
         if consumption <= 0 and dist >= 0.3 and energy_used > 0:
             consumption = round(energy_used / dist * 100.0, 1)
+
+        # 电池可用容量校准：官方行程的 dump_energy 与 SOC 严格对应，
+        # 可反推真实可用容量（实测比标称值低约 6%），后续所有功率/能耗估算都用它
+        self._calibrate_battery_capacity(j)
 
         dri_pct = j.get("dri_eng_pct")
         reg_pct = j.get("reg_eng_pct")

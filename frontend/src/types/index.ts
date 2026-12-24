@@ -40,7 +40,26 @@ export interface VehicleSnapshot {
 
 export interface VehicleStatusResponse {
   vehicle_name: string
-  battery_capacity_kwh: number
+  /** 电池版本标识：'42.1'（磷酸铁锂）/ '60'（三元锂） */
+  battery_pack: string
+  battery_pack_label: string
+  /** 化学体系简写：LFP / NMC */
+  battery_chemistry: string
+  battery_chemistry_label: string
+  /** 用户是否手动锁定了电池版本 */
+  battery_pack_user_set: boolean
+  /** 自动识别到的版本（未识别时为 null） */
+  battery_pack_detected?: string | null
+  /** 标称（设计）容量 kWh */
+  battery_capacity_nominal_kwh: number
+  /** 官方行程实测校准出的可用容量（未校准时为 null） */
+  battery_capacity_measured_kwh?: number | null
+  /** 用户手动覆盖的可用容量（未覆盖时为 null） */
+  battery_capacity_override_kwh?: number | null
+  /** 实际用于能耗/功率计算的容量 kWh */
+  battery_capacity_effective_kwh: number
+  /** 生效容量来源：override / measured / estimated */
+  battery_capacity_source: 'override' | 'measured' | 'estimated'
   cltc_range_km: number
   active_adapter: string
   last_poll_at?: string | null
@@ -126,6 +145,13 @@ export interface ChargeSession {
   location_name: string
   outside_temp_c?: number | null
   notes?: string
+  /**
+   * 数据来源：
+   * - official：官方充电订单实测（度数与费用都是官方账单）
+   * - vehicle：车端遥测实测（充电过程中车端上报的本次充电电量）
+   * - estimated：由 SOC 差推算的估算值（第三方充电无官方订单时）
+   */
+  data_source?: 'official' | 'vehicle' | 'estimated' | null
 }
 
 export interface ChargePoint {

@@ -5,6 +5,8 @@ from fastapi import APIRouter, Header, HTTPException
 from backend.adapters.simulator import seed_demo_data_if_empty
 from backend.db import get_db, get_latest_snapshot, get_setting
 from backend.models import VehicleTelemetry
+from backend.security import verify_token
+from backend.services.battery_profile import battery_status
 from backend.services.collector import collector
 
 router = APIRouter(prefix="/api/v1", tags=["vehicle"])
@@ -37,8 +39,8 @@ def get_vehicle_status():
 
     return {
         "vehicle_name": get_setting("vehicle_name", "我的萤火虫 firefly"),
-        "battery_capacity_kwh": get_setting("battery_capacity_kwh", 42.1),
-        "cltc_range_km": get_setting("cltc_range_km", 420.0),
+        # 电池：版本（42.1 kWh 磷酸铁锂 / 60 kWh 三元锂）、标称容量、实测可用容量、生效容量
+        **battery_status(),
         "active_adapter": collector.get_active_adapter_name(),
         "last_poll_at": collector.last_poll_at,
         "last_error": collector.last_error,
@@ -64,6 +66,19 @@ async def trigger_poll():
 @router.post("/simulator/action/{mode}")
 async def simulator_action(mode: str):
     if mode == "seed_demo":
+        # 演示数据只在数据库完全为空时注入，避免污染真实账本
+        with get_db() as conn:
+            has_real_data = False
+            for table in ("trips", "charge_sessions", "vehicle_snapshots", "parked_sessions"):
+                count = conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
+                if count > 0:
+                    has_real_data = True
+                    break
+        if has_real_data:
+            return {
+                "ok": False,
+                "message": "检测到已有真实数据，已跳过演示数据生成（避免污染真车账本）。如需演示请使用全新的实例。",
+            }
         seed_demo_data_if_empty()
         return {"ok": True, "message": "已生成演示行程数据"}
     new_mode = collector.simulator.trigger_mode(mode)
@@ -76,8 +91,8 @@ async def ingest_telemetry(
     payload: VehicleTelemetry,
     x_webhook_token: Optional[str] = Header(default=None),
 ):
-    expected = str(get_setting("webhook_token", "") or "")
-    if expected and x_webhook_token != expected:
+    # P1 修复：密钥为空时原先直接放行，等于关掉鉴权；现在失败关闭。
+    if not verify_token(x_webhook_token):
         raise HTTPException(status_code=401, detail="Invalid X-Webhook-Token")
     payload.raw_source = "webhook"
     return await collector.ingest_telemetry(payload)

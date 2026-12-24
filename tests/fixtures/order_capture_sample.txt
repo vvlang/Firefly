@@ -1,0 +1,39 @@
+>> 本文件内容为 https://app.firefly.com.cn/cas/app/api/v1/charge/order/900000000000000001?language=zh-CN&app_id=102042&app_ver=2.11.1&timestamp=1798097076&x_city=&hash_type=sha256&region=CN&tz_offset=28800&device_id=REDACTED_DEVICE&sign=REDACTED_SIGN 的请求抓包详情，供您分析和定位问题。
+
+1. 请求内容 Request:
+
+GET /cas/app/api/v1/charge/order/900000000000000001?language=zh-CN&app_id=102042&app_ver=2.11.1&timestamp=1798097076&x_city=&hash_type=sha256&region=CN&tz_offset=28800&device_id=REDACTED_DEVICE&sign=REDACTED_SIGN HTTP/1.1
+Host: app.firefly.com.cn
+X-Request-Session-ID: 79324037-2781-48CD-9F6D-6C07252A52C6
+Accept-Language: zh-CN,zh-Hans;q=0.9
+Connection: keep-alive
+Accept: application/json,text/json,text/plain
+User-Agent: app_uni/2.11.1 (com.nio.fy; build:254; iOS 27.3.0) Alamofire/5.9.1
+Authorization: Bearer REDACTED_TEST_TOKEN
+Accept-Encoding: br;q=1.0, gzip;q=0.9, deflate;q=0.8
+Black-Box: qIPVR17980947314xl2O8MqN39
+
+
+
+2. 响应内容 Response:
+
+HTTP/1.1 200 OK
+Date: Thu, 24 Dec 2026 07:24:36 GMT
+Content-Type: application/json;charset=utf-8
+Content-Length: 2057
+Connection: keep-alive
+Set-Cookie: tgw_l7_route=b4fd622705808ee78c314ec4d70480b8; Expires=Thu, 24-Dec-2026 07:39:36 GMT; Path=/; sameSite=None; Secure
+Server: Tengine/2.3.3
+sw-tid: 0fd2b49060714ac4b873717186b12220.1090825.17980970711947321
+X-Application-Context: pe-nio-cas-backend:9001
+result_code: success
+result_code: success
+X-Request-Id: mk-ASQWF25rLMi0AMoDp9Y
+X-Request-Id: mk-ASQWF25rLMi0AMoDp9Y
+Sre-Nexthop-Status: 200
+Sre-Nexthop-IP: 10.131.160.45:31171
+
+{"request_id":"mk-ASQWF25rLMi0AMoDp9Y","server_time":1798097076863,"result_code":"success","encrypt_type":0,"data":{"order_id":"900000000000000001","type":"charge","charger_order_id":"9000000000000000001","consume_power":28.399,"start_time":1788061182,"end_time":1788064664,"finish_time":1788065493,"charge_duration":3481,"status":"finished","status_desc":"充电已结束","pay_status":"paid","pay_status_desc":"已支付","spot_id":"NPC-NIO-41315d9c-8f747a7e","spot_name":"蔚来超充站 示例中心1号柜","connector_id":"P0238440AA22040044XJ","group_id":"CS-NIO-58a61d3c-b519f3b3","group_name":"示例中心 蔚来超充站","vehicle_id":"00000000000000000000000000000001","create_time":1788061167,"display_consume_power":"28.399","rights_type":"","actual_price":44.55,"original_service_price":10.9,"service_price":10.9,"original_electricity_price":33.65,"electricity_price":33.65,"operator_id":"NIO","operator_name":"NIO Power","has_comment":false,"comment_scene_code":"TNnl2RwDub1R9uVy","pay_type":"4","pay_type_desc":"单次结算","cash_pay_info":{"code":"FINANCE_WALLET","desc":"钱包"},"tags":[],"price_type":8,"is_coupons_allowed":true,"is_comment_valid":false,"order_source":0,"realtime_output_voltage":0.0,"realtime_output_current":0.0,"realtime_output_power":0.0,"realtime_charged_energy":28.399,"charg_veric":"","pre_pay_available":false,"charge_model":"扫码充电","activities":[],"operation_info":{"is_support_restart":false},"invoice_info":{"is_support_payment_split":false,"invoice_entrance":true,"invoice_applied":false,"company_code":"3120"},"entrance_text":"你有 1 个扫码充电订单 正在进行","is_seat_fee_need_query":false,"is_need_query_banner":true,"include_seat_fee_pay_status":"paid","order_title":"充电已完成","pay_sequence":2,"is_used_right":false,"rights_and_coupons":{"desc":"暂无可用","available":false,"subtitle":"充电车辆的选择将影响权益和能量无忧的使用"},"electricity_charge_detail":{"key":"电费"},"service_charge_detail":{"key":"服务费"},"auto_nsPaid":false}}
+
+====
+该记录由 Stream 抓取，仅用于分析和学习，可 AppStore 搜索『抓包』下载，面向开发者永久免费使用。

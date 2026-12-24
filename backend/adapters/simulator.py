@@ -131,11 +131,17 @@ class FireflySimulatorAdapter(BaseAdapter):
 
 
 def seed_demo_data_if_empty() -> None:
-    """仅当切换到演示模式或用户点击生成演示数据时，填充示例记录（不会污染真车库）"""
+    """仅当数据库完全为空时填充示例记录（不会污染真车库）。
+
+    P2 修复：原先只检查 trips 表，真车如果只有充电记录（还没产生行程），
+    点「生成演示数据」就会往真实充电账本里插演示数据。
+    现在任何一张业务表非空即视为真实数据，不再注入演示数据。
+    """
     with get_db() as conn:
-        cnt = conn.execute("SELECT COUNT(*) AS c FROM trips").fetchone()["c"]
-        if cnt > 0:
-            return
+        for table in ("trips", "charge_sessions", "vehicle_snapshots", "parked_sessions"):
+            cnt = conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
+            if cnt > 0:
+                return
         now = datetime.now()
         odo = 10980.0
         routes = [
