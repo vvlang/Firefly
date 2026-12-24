@@ -1,0 +1,50 @@
+async function req<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+    ...options,
+  })
+  if (!res.ok) {
+    const txt = await res.text()
+    throw new Error(txt || `HTTP ${res.status}`)
+  }
+  return res.json()
+}
+
+export const api = {
+  getStatus: () => req<any>('/api/v1/vehicle/status'),
+  triggerPoll: () => req<any>('/api/v1/vehicle/poll', { method: 'POST' }),
+  simAction: (mode: string) => req<any>(`/api/v1/simulator/action/${mode}`, { method: 'POST' }),
+
+  getTrips: (limit = 500) => req<any>(`/api/v1/trips?limit=${limit}`),
+  getTripDetail: (id: number) => req<any>(`/api/v1/trips/${id}`),
+  syncTripHistory: () => req<any>('/api/v1/trips/sync-history', { method: 'POST' }),
+  getTripSyncStatus: () => req<any>('/api/v1/trips/sync-status'),
+  updateTrip: (id: number, body: any) =>
+    req<any>(`/api/v1/trips/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteTrip: (id: number) => req<any>(`/api/v1/trips/${id}`, { method: 'DELETE' }),
+
+  getCharges: (chargeType = '') =>
+    req<any>(`/api/v1/charges?limit=100${chargeType ? `&charge_type=${chargeType}` : ''}`),
+  getChargeDetail: (id: number) => req<any>(`/api/v1/charges/${id}`),
+  createCharge: (body: any) =>
+    req<any>('/api/v1/charges', { method: 'POST', body: JSON.stringify(body) }),
+  updateCharge: (id: number, body: any) =>
+    req<any>(`/api/v1/charges/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteCharge: (id: number) => req<any>(`/api/v1/charges/${id}`, { method: 'DELETE' }),
+
+  getAnalytics: () => req<any>('/api/v1/analytics/overview'),
+
+  getSettings: () => req<any>('/api/v1/settings'),
+  saveAdapter: (body: any) =>
+    req<any>('/api/v1/settings/adapter', { method: 'PUT', body: JSON.stringify(body) }),
+  testAdapter: (body: any) =>
+    req<any>('/api/v1/settings/adapter/test', { method: 'POST', body: JSON.stringify(body) }),
+  parseCapture: (raw_text: string) =>
+    req<any>('/api/v1/settings/parse-capture', { method: 'POST', body: JSON.stringify({ raw_text }) }),
+  saveNotifications: (body: any) =>
+    req<any>('/api/v1/settings/notifications', { method: 'PUT', body: JSON.stringify(body) }),
+  testNotification: () => req<any>('/api/v1/settings/notifications/test', { method: 'POST' }),
+  createGeofence: (body: any) =>
+    req<any>('/api/v1/settings/geofences', { method: 'POST', body: JSON.stringify(body) }),
+  deleteGeofence: (id: number) => req<any>(`/api/v1/settings/geofences/${id}`, { method: 'DELETE' }),
+}

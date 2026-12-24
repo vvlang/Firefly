@@ -1,0 +1,23 @@
+services:
+  fireflymate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fireflymate
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - TZ=Asia/Shanghai
+      - FIREFLYMATE_DATA_DIR=/app/data
+      - FIREFLYMATE_ADAPTER=firefly_app
+      - FIREFLYMATE_VEHICLE_NAME=我的萤火虫 firefly
+      - FIREFLYMATE_BATTERY_KWH=42.1
+      - FIREFLYMATE_CLTC_RANGE_KM=420
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

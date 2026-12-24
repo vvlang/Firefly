@@ -1,0 +1,18 @@
+@import 'leaflet/dist/leaflet.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', sans-serif;
+}
+
+.leaflet-container {
+  background: #0f141b;
+  font-family: inherit;
+}
+
+.card-glass {
+  @apply bg-[#13181F] border border-slate-800/90 rounded-2xl;
+}
