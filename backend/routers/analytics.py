@@ -1,8 +1,14 @@
 from fastapi import APIRouter
 
 from backend.db import get_db
+from backend.services.battery_health import compute_battery_health
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["analytics"])
+
+
+@router.get("/battery-health")
+def analytics_battery_health():
+    return compute_battery_health()
 
 
 @router.get("/overview")
@@ -80,6 +86,7 @@ def analytics_overview():
         ).fetchall()
 
     return {
+        "battery_health": compute_battery_health(),
         "daily": [dict(r) for r in reversed(daily)],
         "temp_buckets": [dict(r) for r in temp_buckets],
         "speed_buckets": [dict(r) for r in speed_buckets],
