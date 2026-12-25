@@ -40,15 +40,29 @@
 
 ---
 
-## 飞牛 NAS（fnOS）一键部署
+## 飞牛 NAS（fnOS）一键部署（免编译直拉镜像）
 
-1. 下载本仓库代码到飞牛 NAS（例如 `/vol1/1000/docker/fireflymate`）。
-2. 打开飞牛网页端 **Docker → Compose → 新增项目**：
+Docker Hub 预构建镜像 **`vvlang/fireflymate:latest`** 原生支持 `linux/amd64` 与 `linux/arm64` 双架构（飞牛 x86 NAS、群晖、树莓派、ARM NAS 全兼容）：
+
+1. 打开飞牛网页端 **Docker → Compose → 新增项目**：
    - 项目名称：`fireflymate`
-   - 路径：选择上述文件夹（自动识别 `docker-compose.yml`）
-   - 点击 **构建并启动**。
-3. 浏览器访问 `http://<你的飞牛IP>:8090`。
-4. 首次进入会要求填写**访问令牌**：打开 NAS 上的 `./data/access_token.txt`（或 `docker logs fireflymate`）复制粘贴即可。
+   - 路径：选择任意空目录（如 `/vol1/1000/docker/fireflymate`）
+   - 选择 **创建 `docker-compose.yml`**，粘贴以下配置并点击 **启动**：
+   ```yaml
+   services:
+     fireflymate:
+       image: vvlang/fireflymate:latest
+       container_name: fireflymate
+       restart: unless-stopped
+       ports:
+         - "8090:8090"
+       environment:
+         - TZ=Asia/Shanghai
+       volumes:
+         - ./data:/app/data
+   ```
+2. 浏览器访问 `http://<你的飞牛IP>:8090`。
+3. 首次进入会要求填写**访问令牌**：打开 NAS 上的 `./data/access_token.txt`（或 `docker logs fireflymate`）复制粘贴即可。
 
 ---
 

@@ -1,8 +1,10 @@
 services:
   fireflymate:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: vvlang/fireflymate:latest
+    # 如需本地自行从源码构建，取消下面两行注释并注释掉上面的 image 行：
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     container_name: fireflymate
     restart: unless-stopped
     ports:

@@ -301,24 +301,32 @@
           <div class="steps">
             <div class="card">
               <div class="step-num">1</div>
-              <h3>拉取源码到飞牛</h3>
-              <p>将 GitHub 仓库下载或 Clone 到飞牛 NAS 目录（如 <code>/vol1/1000/docker/fireflymate</code>）。</p>
+              <h3>新建飞牛 Compose 项目</h3>
+              <p>打开飞牛 <strong>Docker → Compose → 新增项目</strong>，项目名填 <code>fireflymate</code>，路径选任意空目录（如 <code>/vol1/1000/docker/fireflymate</code>）。</p>
             </div>
             <div class="card">
               <div class="step-num">2</div>
-              <h3>Docker Compose 一键启动</h3>
-              <p>在飞牛 <strong>Docker → Compose → 新增项目</strong> 中选择该目录，点击构建并启动，访问 <code>http://飞牛IP:8090</code>。</p>
+              <h3>粘贴配置一键拉起（免编译）</h3>
+              <p>选择「创建 docker-compose.yml」，粘贴下方配置并点击启动。镜像 <code>vvlang/fireflymate:latest</code> 支持 <strong>amd64 / arm64</strong> 双架构，3 秒即可跑起。</p>
             </div>
             <div class="card">
               <div class="step-num">3</div>
               <h3>极简绑定爱车</h3>
-              <p>在「系统设置」粘贴一次 Stream 抓包全文，或直接导入 Stash 无感续期覆写链接，立刻同步全部历史行程！</p>
+              <p>访问 <code>http://飞牛IP:8090</code>，输入 <code>./data/access_token.txt</code> 中的访问令牌，粘贴 Stream 抓包全文或导入 Stash 覆写链接即可！</p>
             </div>
           </div>
 
-          <pre><code>git clone https://github.com/vvlang/Firefly.git fireflymate
-cd fireflymate
-docker compose up -d --build</code></pre>
+          <pre><code>services:
+  fireflymate:
+    image: vvlang/fireflymate:latest
+    container_name: fireflymate
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/app/data</code></pre>
         </div>
       </section>
 

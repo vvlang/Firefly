@@ -1,5 +1,5 @@
-# Stage 1: Build React Frontend
-FROM node:22-alpine AS frontend-builder
+# Stage 1: Build React Frontend (platform-independent static bundle)
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package.json ./
 RUN npm install --no-audit --no-fund
