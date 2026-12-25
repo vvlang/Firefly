@@ -120,6 +120,45 @@ export interface TripPoint {
   outside_temp_c?: number | null
 }
 
+export interface VisitedCity {
+  city: string
+  province: string
+  lat: number
+  lng: number
+  visit_count: number
+  first_visited_at: string
+  last_visited_at: string
+}
+
+export interface FootprintTrack {
+  trip_id: number
+  started_at: string
+  ended_at?: string | null
+  start_address?: string | null
+  end_address?: string | null
+  distance_km: number
+  duration_min: number
+  consumption_kwh_per_100km: number
+  cities: string[]
+  points: [number, number][]
+}
+
+export interface TripFootprintResponse {
+  start_date?: string | null
+  end_date?: string | null
+  city_filter?: string | null
+  date_min?: string | null
+  date_max?: string | null
+  total_trips: number
+  total_distance_km: number
+  total_duration_min: number
+  total_energy_kwh: number
+  avg_consumption: number
+  cities: VisitedCity[]
+  tracks: FootprintTrack[]
+  trip_ids: number[]
+}
+
 export interface ChargeSession {
   id: number
   external_order_id?: string | null

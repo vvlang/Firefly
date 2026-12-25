@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
+import { FootprintTrack, VisitedCity } from '../types'
 
 interface Point {
   latitude: number
@@ -10,6 +11,9 @@ interface Point {
 interface RouteMapProps {
   center?: [number, number]
   points?: Point[]
+  tracks?: FootprintTrack[]
+  cityMarkers?: VisitedCity[]
+  onSelectTrip?: (tripId: number) => void
   height?: string
   zoom?: number
 }
@@ -27,9 +31,19 @@ const TILE_LAYERS = {
   },
 }
 
+const escapeHtml = (s: string) =>
+  s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+
 export const RouteMap: React.FC<RouteMapProps> = ({
   center = [31.2304, 121.4737],
   points = [],
+  tracks,
+  cityMarkers = [],
+  onSelectTrip,
   height = '280px',
   zoom = 13,
 }) => {
@@ -37,15 +51,22 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   const mapRef = useRef<L.Map | null>(null)
   const layerGroupRef = useRef<L.LayerGroup | null>(null)
   const tileRef = useRef<L.TileLayer | null>(null)
+  const canvasRendererRef = useRef<L.Canvas | null>(null)
+  const onSelectTripRef = useRef(onSelectTrip)
   const [tileKey, setTileKey] = useState<'amap' | 'amap_sat'>('amap')
+
+  onSelectTripRef.current = onSelectTrip
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
+    const renderer = L.canvas({ padding: 0.5 })
+    canvasRendererRef.current = renderer
     const map = L.map(containerRef.current, {
       center,
       zoom,
       zoomControl: true,
       attributionControl: false,
+      preferCanvas: true,
     })
     const cfg = TILE_LAYERS[tileKey]
     tileRef.current = L.tileLayer(cfg.url, { subdomains: cfg.subdomains, maxZoom: 18 }).addTo(map)
@@ -69,42 +90,121 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   useEffect(() => {
     const map = mapRef.current
     const group = layerGroupRef.current
+    const renderer = canvasRendererRef.current || undefined
     if (!map || !group) return
     group.clearLayers()
 
-    if (points.length >= 2) {
+    let bounds: L.LatLngBounds | null = null
+
+    if (tracks !== undefined) {
+      // 多行程轨迹足迹模式
+      const allBounds = L.latLngBounds([])
+      const total = tracks.length
+      // 轨迹越多透明度略降，叠加出“常走路线高亮”的热力效果
+      const baseOpacity = total > 80 ? 0.45 : total > 20 ? 0.62 : 0.82
+      const baseWeight = total > 80 ? 2.5 : 3.2
+
+      tracks.forEach((tr) => {
+        if (!tr.points || tr.points.length < 2) return
+        const line = L.polyline(tr.points, {
+          renderer,
+          color: '#D4FF00',
+          weight: baseWeight,
+          opacity: baseOpacity,
+        }).addTo(group)
+
+        tr.points.forEach((pt) => allBounds.extend(pt))
+
+        line.on('mouseover', () => {
+          line.setStyle({ color: '#38BDF8', weight: 5, opacity: 1 })
+          line.bringToFront()
+        })
+        line.on('mouseout', () => {
+          line.setStyle({ color: '#D4FF00', weight: baseWeight, opacity: baseOpacity })
+        })
+
+        const dateLabel = (tr.started_at || '').replace('T', ' ').slice(0, 16)
+        const routeText = `${escapeHtml(tr.start_address || '起点')} → ${escapeHtml(tr.end_address || '终点')}`
+        const popupEl = document.createElement('div')
+        popupEl.style.fontSize = '12px'
+        popupEl.style.lineHeight = '1.5'
+        popupEl.innerHTML = `
+          <div style="font-weight:600;margin-bottom:2px;">${routeText}</div>
+          <div style="color:#64748b;margin-bottom:4px;">${escapeHtml(dateLabel)} · ${tr.distance_km} km · ${Math.round(tr.duration_min)} min</div>
+        `
+        if (onSelectTripRef.current) {
+          const btn = document.createElement('button')
+          btn.textContent = '查看该行程详情'
+          btn.style.cssText =
+            'background:#0f172a;color:#D4FF00;border:none;border-radius:6px;padding:3px 8px;font-size:11px;font-weight:600;cursor:pointer;'
+          btn.onclick = () => {
+            map.closePopup()
+            onSelectTripRef.current?.(tr.trip_id)
+          }
+          popupEl.appendChild(btn)
+        }
+        line.bindPopup(popupEl)
+      })
+
+      // 城市足迹标记点
+      cityMarkers.forEach((cm) => {
+        const pt: [number, number] = [cm.lat, cm.lng]
+        allBounds.extend(pt)
+        L.circleMarker(pt, {
+          renderer,
+          radius: 6,
+          color: '#0B0E11',
+          weight: 2,
+          fillColor: '#38BDF8',
+          fillOpacity: 0.92,
+        })
+          .bindTooltip(`${cm.city}（${cm.visit_count} 次）`, {
+            direction: 'top',
+            offset: [0, -6],
+          })
+          .addTo(group)
+      })
+
+      if (allBounds.isValid()) {
+        bounds = allBounds
+        map.fitBounds(allBounds, { padding: [32, 32] })
+      } else {
+        map.setView(center, zoom)
+      }
+    } else if (points.length >= 2) {
       const latlngs: [number, number][] = points.map((p) => [p.latitude, p.longitude])
-      L.polyline(latlngs, { color: '#D4FF00', weight: 4, opacity: 0.92 }).addTo(group)
+      L.polyline(latlngs, { renderer, color: '#D4FF00', weight: 4, opacity: 0.92 }).addTo(group)
 
       const start = latlngs[0]
       const end = latlngs[latlngs.length - 1]
-      L.circleMarker(start, { radius: 6, color: '#10b981', fillColor: '#10b981', fillOpacity: 1 })
+      L.circleMarker(start, { renderer, radius: 6, color: '#10b981', fillColor: '#10b981', fillOpacity: 1 })
         .bindPopup('起点')
         .addTo(group)
-      L.circleMarker(end, { radius: 7, color: '#D4FF00', fillColor: '#0B0E11', weight: 3, fillOpacity: 1 })
+      L.circleMarker(end, { renderer, radius: 7, color: '#D4FF00', fillColor: '#0B0E11', weight: 3, fillOpacity: 1 })
         .bindPopup('终点')
         .addTo(group)
 
-      map.fitBounds(L.latLngBounds(latlngs), { padding: [28, 28] })
+      bounds = L.latLngBounds(latlngs)
+      map.fitBounds(bounds, { padding: [28, 28] })
     } else if (points.length === 1) {
       const pt: [number, number] = [points[0].latitude, points[0].longitude]
-      L.circleMarker(pt, { radius: 9, color: '#D4FF00', fillColor: '#D4FF00', fillOpacity: 0.35, weight: 2.5 })
+      L.circleMarker(pt, { renderer, radius: 9, color: '#D4FF00', fillColor: '#D4FF00', fillOpacity: 0.35, weight: 2.5 })
         .bindPopup(points[0].label || '车辆当前位置')
         .addTo(group)
-      L.circleMarker(pt, { radius: 4, color: '#0B0E11', fillColor: '#D4FF00', fillOpacity: 1 }).addTo(group)
+      L.circleMarker(pt, { renderer, radius: 4, color: '#0B0E11', fillColor: '#D4FF00', fillOpacity: 1 }).addTo(group)
       map.setView(pt, zoom)
     } else {
       map.setView(center, zoom)
     }
+
     const t = setTimeout(() => {
       map.invalidateSize()
-      if (points.length >= 2) {
-        const latlngs: [number, number][] = points.map((p) => [p.latitude, p.longitude])
-        map.fitBounds(L.latLngBounds(latlngs), { padding: [28, 28] })
+      if (bounds && bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [28, 28] })
       }
     }, 120)
     return () => clearTimeout(t)
-  }, [points, center[0], center[1], zoom])
+  }, [points, tracks, cityMarkers, center[0], center[1], zoom])
 
   return (
     <div className="relative rounded-xl overflow-hidden border border-slate-800" style={{ height }}>

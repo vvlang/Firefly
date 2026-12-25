@@ -50,6 +50,14 @@ export const api = {
   simAction: (mode: string) => req<any>(`/api/v1/simulator/action/${mode}`, { method: 'POST' }),
 
   getTrips: (limit = 500) => req<any>(`/api/v1/trips?limit=${limit}`),
+  getTripsFootprint: (params?: { start_date?: string; end_date?: string; city?: string }) => {
+    const qs = new URLSearchParams()
+    if (params?.start_date) qs.set('start_date', params.start_date)
+    if (params?.end_date) qs.set('end_date', params.end_date)
+    if (params?.city) qs.set('city', params.city)
+    const query = qs.toString()
+    return req<any>(`/api/v1/trips/footprint${query ? `?${query}` : ''}`)
+  },
   getTripDetail: (id: number) => req<any>(`/api/v1/trips/${id}`),
   syncTripHistory: () => req<any>('/api/v1/trips/sync-history', { method: 'POST' }),
   getTripSyncStatus: () => req<any>('/api/v1/trips/sync-status'),
