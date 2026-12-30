@@ -77,9 +77,10 @@ class GeocodeConfigUpdate(BaseModel):
     provider: str = "auto"  # auto | amap | tencent | off
     amap_key: str = ""
     tencent_key: str = ""
+    tencent_sk: str = ""
 
 
-_GEOCODE_SECRET_FIELDS = ("amap_key", "tencent_key")
+_GEOCODE_SECRET_FIELDS = ("amap_key", "tencent_key", "tencent_sk")
 
 
 def _merge_url_pool(existing: Any, incoming: list[str], limit: int = 60) -> list[str]:
@@ -186,6 +187,7 @@ def update_geocode_settings(body: GeocodeConfigUpdate):
         "provider": provider,
         "amap_key": preserve_secret(str(old_cfg.get("amap_key") or ""), body.amap_key.strip()),
         "tencent_key": preserve_secret(str(old_cfg.get("tencent_key") or ""), body.tencent_key.strip()),
+        "tencent_sk": preserve_secret(str(old_cfg.get("tencent_sk") or ""), body.tencent_sk.strip()),
     }
     set_setting("geocode_config", merged)
     return {"ok": True, "geocode_config": redact_settings(merged)}
@@ -200,6 +202,7 @@ async def test_geocode_settings(body: Optional[GeocodeConfigUpdate] = None):
             "provider": (body.provider or "auto").strip().lower(),
             "amap_key": preserve_secret(str(saved.get("amap_key") or ""), body.amap_key.strip()),
             "tencent_key": preserve_secret(str(saved.get("tencent_key") or ""), body.tencent_key.strip()),
+            "tencent_sk": preserve_secret(str(saved.get("tencent_sk") or ""), body.tencent_sk.strip()),
         }
     else:
         cfg = saved

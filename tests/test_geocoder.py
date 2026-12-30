@@ -4,7 +4,17 @@ from fastapi.testclient import TestClient
 
 from backend.db import get_setting
 from backend.main import app
-from backend.services.geocoder import parse_amap_regeo, parse_tencent_regeo
+from backend.services.geocoder import parse_amap_regeo, parse_tencent_regeo, sign_tencent_request
+
+
+def test_sign_tencent_request_matches_md5_spec():
+    import hashlib
+
+    params = {"location": "31.230400,121.473700", "key": "DEMO-KEY", "get_poi": "1"}
+    expected = hashlib.md5(
+        b"/ws/geocoder/v1/?get_poi=1&key=DEMO-KEY&location=31.230400,121.473700DEMO_SK"
+    ).hexdigest()
+    assert sign_tencent_request("/ws/geocoder/v1/", params, "DEMO_SK") == expected
 
 
 def test_parse_amap_regeo_poi_and_error():
@@ -53,12 +63,14 @@ def test_geocode_settings_masking_and_preserve_secret(access_token):
             "provider": "auto",
             "amap_key": "amap_demo_key_1234567890abcdef",
             "tencent_key": "TENCENT-DEMO-KEY-9999",
+            "tencent_sk": "tencent_demo_sk_8888",
         },
     )
     assert r1.status_code == 200
     masked = r1.json()["geocode_config"]
     assert "*" in masked["amap_key"] and masked["amap_key"].endswith("cdef")
     assert "*" in masked["tencent_key"] and masked["tencent_key"].endswith("9999")
+    assert "*" in masked["tencent_sk"] and masked["tencent_sk"].endswith("8888")
 
     # 2. 读取设置接口同样返回脱敏值
     r_get = client.get("/api/v1/settings", headers=headers)
@@ -66,6 +78,7 @@ def test_geocode_settings_masking_and_preserve_secret(access_token):
     gc = r_get.json()["settings"]["geocode_config"]
     assert "*" in gc["amap_key"]
     assert "*" in gc["tencent_key"]
+    assert "*" in gc["tencent_sk"]
 
     # 3. 回传掩码并只切换 provider 时，真实 Key 不应被掩码覆盖
     r2 = client.put(
@@ -75,6 +88,7 @@ def test_geocode_settings_masking_and_preserve_secret(access_token):
             "provider": "tencent",
             "amap_key": gc["amap_key"],
             "tencent_key": gc["tencent_key"],
+            "tencent_sk": gc["tencent_sk"],
         },
     )
     assert r2.status_code == 200
@@ -82,3 +96,4 @@ def test_geocode_settings_masking_and_preserve_secret(access_token):
     assert saved["provider"] == "tencent"
     assert saved["amap_key"] == "amap_demo_key_1234567890abcdef"
     assert saved["tencent_key"] == "TENCENT-DEMO-KEY-9999"
+    assert saved["tencent_sk"] == "tencent_demo_sk_8888"

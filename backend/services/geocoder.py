@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any, Optional
 
@@ -139,36 +140,53 @@ async def _call_amap(lat: float, lng: float, key: str, timeout: float = 3.5) -> 
         return parse_amap_regeo(resp.json())
 
 
-async def _call_tencent(lat: float, lng: float, key: str, timeout: float = 3.5) -> tuple[Optional[str], Optional[str]]:
-    url = "https://apis.map.qq.com/ws/geocoder/v1/"
+def sign_tencent_request(path: str, params: dict[str, str], sk: str) -> str:
+    """按腾讯位置服务 WebServiceAPI 规范计算 SK 签名：md5(path + '?' + sorted_qs + sk)。"""
+    sorted_qs = "&".join(f"{k}={params[k]}" for k in sorted(params.keys()))
+    raw = f"{path}?{sorted_qs}{sk}"
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+async def _call_tencent(
+    lat: float,
+    lng: float,
+    key: str,
+    sk: str = "",
+    timeout: float = 3.5,
+) -> tuple[Optional[str], Optional[str]]:
+    path = "/ws/geocoder/v1/"
+    url = f"https://apis.map.qq.com{path}"
     params = {
+        "get_poi": "1",
         "key": key,
         "location": f"{lat:.6f},{lng:.6f}",
-        "get_poi": "1",
     }
+    if sk:
+        params["sig"] = sign_tencent_request(path, params, sk)
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.get(url, params=params)
         resp.raise_for_status()
         return parse_tencent_regeo(resp.json())
 
 
-def _resolve_providers(cfg: dict[str, Any]) -> list[tuple[str, str]]:
-    """按配置优先级返回可用的 [(provider, api_key), ...]。"""
+def _resolve_providers(cfg: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """按配置优先级返回可用的 [(provider, api_key, secret_key), ...]。"""
     provider = str(cfg.get("provider") or "auto").strip().lower()
     if provider == "off":
         return []
     amap_key = str(cfg.get("amap_key") or "").strip()
     tencent_key = str(cfg.get("tencent_key") or "").strip()
+    tencent_sk = str(cfg.get("tencent_sk") or "").strip()
     if provider == "amap":
-        return [("amap", amap_key)] if amap_key else []
+        return [("amap", amap_key, "")] if amap_key else []
     if provider == "tencent":
-        return [("tencent", tencent_key)] if tencent_key else []
+        return [("tencent", tencent_key, tencent_sk)] if tencent_key else []
     # auto: 高德优先，其次腾讯
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, str]] = []
     if amap_key:
-        out.append(("amap", amap_key))
+        out.append(("amap", amap_key, ""))
     if tencent_key:
-        out.append(("tencent", tencent_key))
+        out.append(("tencent", tencent_key, tencent_sk))
     return out
 
 
@@ -187,12 +205,12 @@ async def reverse_geocode(lat: float, lng: float, use_cache: bool = True) -> Opt
         if cached:
             return cached
 
-    for name, key in providers:
+    for name, key, sk in providers:
         try:
             if name == "amap":
                 addr, err = await _call_amap(lat, lng, key)
             else:
-                addr, err = await _call_tencent(lat, lng, key)
+                addr, err = await _call_tencent(lat, lng, key, sk=sk)
             if addr:
                 _write_cache(gkey, lat, lng, addr, name)
                 return addr
@@ -214,12 +232,12 @@ async def test_geocode_config(
         return {"ok": False, "error": "请先填写高德或腾讯地图 API Key（且模式不能为关闭）"}
 
     errors: list[str] = []
-    for name, key in providers:
+    for name, key, sk in providers:
         try:
             if name == "amap":
                 addr, err = await _call_amap(lat, lng, key, timeout=5.0)
             else:
-                addr, err = await _call_tencent(lat, lng, key, timeout=5.0)
+                addr, err = await _call_tencent(lat, lng, key, sk=sk, timeout=5.0)
             if addr:
                 return {
                     "ok": True,

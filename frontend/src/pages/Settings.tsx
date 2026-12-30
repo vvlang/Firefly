@@ -42,10 +42,12 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     provider: string
     amap_key: string
     tencent_key: string
+    tencent_sk: string
   }>({
     provider: 'auto',
     amap_key: '',
     tencent_key: '',
+    tencent_sk: '',
   })
   const [geocodeMsg, setGeocodeMsg] = useState<string | null>(null)
   const [geocodeTesting, setGeocodeTesting] = useState(false)
@@ -130,6 +132,7 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
         provider: s.geocode_config.provider || 'auto',
         amap_key: s.geocode_config.amap_key || '',
         tencent_key: s.geocode_config.tencent_key || '',
+        tencent_sk: s.geocode_config.tencent_sk || '',
       })
     }
     setFences(res.geofences || [])
@@ -222,6 +225,7 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
           provider: res.geocode_config.provider || 'auto',
           amap_key: res.geocode_config.amap_key || '',
           tencent_key: res.geocode_config.tencent_key || '',
+          tencent_sk: res.geocode_config.tencent_sk || '',
         })
       }
       setGeocodeMsg('✅ 地图逆地理编码配置已保存（内置 100m 网格缓存，同地点不重复扣配额）')
@@ -827,7 +831,7 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
           <div>
             <label className="text-xs text-slate-400">解析服务优先级</label>
             <select
@@ -860,6 +864,17 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
               value={geocodeForm.tencent_key}
               onChange={(e) => setGeocodeForm({ ...geocodeForm, tencent_key: e.target.value })}
               placeholder="填入腾讯位置服务 Key（如 XXXXX-XXXXX-...）"
+              className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="text-xs text-slate-400">
+              腾讯签名校验 Secret Key（SK，开启签名校验时必填）
+            </label>
+            <input
+              value={geocodeForm.tencent_sk}
+              onChange={(e) => setGeocodeForm({ ...geocodeForm, tencent_sk: e.target.value })}
+              placeholder="若腾讯控制台选了「签名校验」，在此填入 SK；否则留空"
               className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
             />
           </div>

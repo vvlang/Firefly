@@ -37,6 +37,7 @@ SENSITIVE_FIELD_NAMES = {
     "custom_webhook_url",
     "amap_key",
     "tencent_key",
+    "tencent_sk",
     "password",
     "secret",
     "api_key",
