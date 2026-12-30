@@ -187,7 +187,8 @@ def _extract_charge_window(payload: dict[str, Any]) -> Optional[dict[str, Any]]:
     stop_ts = stop_ms // 1000 if stop_ms > start_ms else start_ts
     duration_min = round(max(0.0, (stop_ts - start_ts) / 60.0), 1)
     energy = float(soc.get("chrg_eny") or 0.0)
-    power = float(soc.get("charging_power") or 0.0)
+    # 蔚来/萤火虫 RVS 的 charging_power 单位为瓦特 (W)，换算为 kW
+    power = float(soc.get("charging_power") or 0.0) / 1000.0
     swap = bool((payload.get("power_swap_order") or {}).get("show", False))
     if swap:
         charge_type = "swap"

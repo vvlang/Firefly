@@ -35,6 +35,8 @@ SENSITIVE_FIELD_NAMES = {
     "wecom_webhook",
     "serverchan_key",
     "custom_webhook_url",
+    "amap_key",
+    "tencent_key",
     "password",
     "secret",
     "api_key",

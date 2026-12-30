@@ -201,8 +201,11 @@ class FireflyAppAdapter(BaseAdapter):
         swap_s = data.get("power_swap_order") or {}
 
         # 状态推断：换电 -> 充电 -> 行驶 -> 驻车/离线
+        # 注意：蔚来/萤火虫 RVS 接口返回的 soc_status.charging_power 单位是瓦特 (W)，
+        # 例如 59500.0 W = 59.5 kW（与 charging_voltage * charging_current 一致），必须 ÷1000 换算为 kW
         charge_state = int(soc_s.get("charge_state") or 0)
-        charging_power = float(soc_s.get("charging_power") or 0.0)
+        raw_charging_power_w = float(soc_s.get("charging_power") or 0.0)
+        charging_power = round(raw_charging_power_w / 1000.0, 2) if raw_charging_power_w else 0.0
         pwr_swap_sts = int(soc_s.get("pwr_swap_mod_sts") or 0)
         swap_order_show = bool(swap_s.get("show", False))
         vehicle_state_code = int(ext_s.get("vehicle_state") if ext_s.get("vehicle_state") is not None else 2)

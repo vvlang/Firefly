@@ -87,6 +87,10 @@ export const api = {
   getBattery: () => req<any>('/api/v1/settings/battery'),
   saveBattery: (body: any) =>
     req<any>('/api/v1/settings/battery', { method: 'PUT', body: JSON.stringify(body) }),
+  saveGeocode: (body: any) =>
+    req<any>('/api/v1/settings/geocode', { method: 'PUT', body: JSON.stringify(body) }),
+  testGeocode: (body: any) =>
+    req<any>('/api/v1/settings/geocode/test', { method: 'POST', body: JSON.stringify(body) }),
   testAdapter: (body: any) =>
     req<any>('/api/v1/settings/adapter/test', { method: 'POST', body: JSON.stringify(body) }),
   parseCapture: (raw_text: string) =>

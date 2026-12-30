@@ -1,0 +1,84 @@
+"""测试高德 / 腾讯逆地理编码解析、缓存与设置接口脱敏保护。"""
+
+from fastapi.testclient import TestClient
+
+from backend.db import get_setting
+from backend.main import app
+from backend.services.geocoder import parse_amap_regeo, parse_tencent_regeo
+
+
+def test_parse_amap_regeo_poi_and_error():
+    addr, err = parse_amap_regeo({
+        "status": "1",
+        "regeocode": {
+            "formatted_address": "上海市黄浦区南京东路街道人民广场",
+            "addressComponent": {"district": "黄浦区", "township": "南京东路街道"},
+            "pois": [{"name": "人民广场"}],
+        },
+    })
+    assert err is None
+    assert addr == "黄浦区·人民广场"
+
+    addr2, err2 = parse_amap_regeo({"status": "0", "info": "INVALID_USER_KEY", "infocode": "10001"})
+    assert addr2 is None
+    assert "INVALID_USER_KEY" in (err2 or "")
+
+
+def test_parse_tencent_regeo_recommend_and_error():
+    addr, err = parse_tencent_regeo({
+        "status": 0,
+        "result": {
+            "address": "上海市黄浦区人民大道200号",
+            "address_component": {"district": "黄浦区"},
+            "formatted_addresses": {"recommend": "人民广场"},
+        },
+    })
+    assert err is None
+    assert addr == "黄浦区·人民广场"
+
+    addr2, err2 = parse_tencent_regeo({"status": 121, "message": "此key每日调用量已达到上限"})
+    assert addr2 is None
+    assert "每日调用量" in (err2 or "")
+
+
+def test_geocode_settings_masking_and_preserve_secret(access_token):
+    client = TestClient(app)
+    headers = {"X-Access-Token": access_token}
+
+    # 1. 保存明文高德与腾讯 Key
+    r1 = client.put(
+        "/api/v1/settings/geocode",
+        headers=headers,
+        json={
+            "provider": "auto",
+            "amap_key": "amap_demo_key_1234567890abcdef",
+            "tencent_key": "TENCENT-DEMO-KEY-9999",
+        },
+    )
+    assert r1.status_code == 200
+    masked = r1.json()["geocode_config"]
+    assert "*" in masked["amap_key"] and masked["amap_key"].endswith("cdef")
+    assert "*" in masked["tencent_key"] and masked["tencent_key"].endswith("9999")
+
+    # 2. 读取设置接口同样返回脱敏值
+    r_get = client.get("/api/v1/settings", headers=headers)
+    assert r_get.status_code == 200
+    gc = r_get.json()["settings"]["geocode_config"]
+    assert "*" in gc["amap_key"]
+    assert "*" in gc["tencent_key"]
+
+    # 3. 回传掩码并只切换 provider 时，真实 Key 不应被掩码覆盖
+    r2 = client.put(
+        "/api/v1/settings/geocode",
+        headers=headers,
+        json={
+            "provider": "tencent",
+            "amap_key": gc["amap_key"],
+            "tencent_key": gc["tencent_key"],
+        },
+    )
+    assert r2.status_code == 200
+    saved = get_setting("geocode_config", {})
+    assert saved["provider"] == "tencent"
+    assert saved["amap_key"] == "amap_demo_key_1234567890abcdef"
+    assert saved["tencent_key"] == "TENCENT-DEMO-KEY-9999"

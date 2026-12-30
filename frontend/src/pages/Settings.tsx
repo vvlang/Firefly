@@ -38,6 +38,17 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     cltc_range_km: '',
   })
   const [batteryInfo, setBatteryInfo] = useState<any>(null)
+  const [geocodeForm, setGeocodeForm] = useState<{
+    provider: string
+    amap_key: string
+    tencent_key: string
+  }>({
+    provider: 'auto',
+    amap_key: '',
+    tencent_key: '',
+  })
+  const [geocodeMsg, setGeocodeMsg] = useState<string | null>(null)
+  const [geocodeTesting, setGeocodeTesting] = useState(false)
   const [notifyForm, setNotifyForm] = useState<any>({
     enabled: false,
     bark_url: '',
@@ -114,6 +125,13 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     setHasAuthConfigured(!!auth && auth.includes('*'))
     setTokenConfigured(!!s.webhook_token && String(s.webhook_token).includes('*'))
     if (s.notify_config) setNotifyForm(s.notify_config)
+    if (s.geocode_config) {
+      setGeocodeForm({
+        provider: s.geocode_config.provider || 'auto',
+        amap_key: s.geocode_config.amap_key || '',
+        tencent_key: s.geocode_config.tencent_key || '',
+      })
+    }
     setFences(res.geofences || [])
   }
 
@@ -193,6 +211,40 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     setBatteryInfo(res)
     setStatusMsg('电池设置已保存！')
     await onUpdated()
+  }
+
+  const saveGeocode = async () => {
+    setGeocodeMsg(null)
+    try {
+      const res = await api.saveGeocode(geocodeForm)
+      if (res.geocode_config) {
+        setGeocodeForm({
+          provider: res.geocode_config.provider || 'auto',
+          amap_key: res.geocode_config.amap_key || '',
+          tencent_key: res.geocode_config.tencent_key || '',
+        })
+      }
+      setGeocodeMsg('✅ 地图逆地理编码配置已保存（内置 100m 网格缓存，同地点不重复扣配额）')
+    } catch (e: any) {
+      setGeocodeMsg(`❌ 保存失败：${e?.message || e}`)
+    }
+  }
+
+  const testGeocode = async () => {
+    setGeocodeTesting(true)
+    setGeocodeMsg('正在测试逆地理编码连通性（上海人民广场坐标）...')
+    try {
+      const res = await api.testGeocode(geocodeForm)
+      if (res.ok) {
+        setGeocodeMsg(`✅ ${res.provider_label}解析成功：${res.address}`)
+      } else {
+        setGeocodeMsg(`❌ 解析失败：${res.error}`)
+      }
+    } catch (e: any) {
+      setGeocodeMsg(`❌ 测试异常：${e?.message || e}`)
+    } finally {
+      setGeocodeTesting(false)
+    }
   }
 
   const testAdapter = async () => {
@@ -744,7 +796,83 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
         </div>
       </div>
 
-      {/* 5. Geofences */}
+      {/* 5. Reverse Geocoding (Amap / Tencent) */}
+      <div className="card-glass p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-white flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-[#D4FF00]" />
+              地名解析（高德 / 腾讯地图 API Key，可选）
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              用于把实时位置、行驶中/停放点、围栏外经纬度自动转为精确街道与 POI 地名（内置 100m 网格缓存，不重复消耗额度）
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={testGeocode}
+              disabled={geocodeTesting}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-800 text-slate-200 text-xs hover:bg-slate-700 disabled:opacity-60"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {geocodeTesting ? '测试中...' : '测试解析'}
+            </button>
+            <button
+              onClick={saveGeocode}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#D4FF00] text-black font-semibold text-xs"
+            >
+              <Save className="w-3.5 h-3.5" />
+              保存配置
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+          <div>
+            <label className="text-xs text-slate-400">解析服务优先级</label>
+            <select
+              value={geocodeForm.provider}
+              onChange={(e) => setGeocodeForm({ ...geocodeForm, provider: e.target.value })}
+              className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            >
+              <option value="auto">自动（高德优先，失败切腾讯）</option>
+              <option value="amap">仅使用高德地图</option>
+              <option value="tencent">仅使用腾讯位置服务</option>
+              <option value="off">关闭（仅使用离线围栏与城市库）</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-slate-400">
+              高德 Web 服务 Key（lbs.amap.com · 选「Web服务」）
+            </label>
+            <input
+              value={geocodeForm.amap_key}
+              onChange={(e) => setGeocodeForm({ ...geocodeForm, amap_key: e.target.value })}
+              placeholder="填入 32 位高德 Web 服务 Key（每日 5000 次免费）"
+              className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="text-xs text-slate-400">
+              腾讯位置服务 Key（lbs.qq.com · 选「WebServiceAPI」）
+            </label>
+            <input
+              value={geocodeForm.tencent_key}
+              onChange={(e) => setGeocodeForm({ ...geocodeForm, tencent_key: e.target.value })}
+              placeholder="填入腾讯位置服务 Key（如 XXXXX-XXXXX-...）"
+              className="mt-1 w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+            />
+          </div>
+        </div>
+
+        {geocodeMsg && (
+          <div className="text-xs text-slate-200 bg-slate-900/80 border border-slate-700/80 rounded-lg px-3 py-2">
+            {geocodeMsg}
+          </div>
+        )}
+      </div>
+
+      {/* 6. Geofences */}
       <div className="card-glass p-5 space-y-4">
         <h2 className="text-base font-semibold text-white flex items-center gap-2">
           <MapPin className="w-4 h-4 text-emerald-400" />

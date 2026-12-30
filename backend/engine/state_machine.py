@@ -5,6 +5,8 @@ from backend.db import get_db, get_latest_snapshot, get_setting
 from backend.engine.geo import haversine_m, match_geofence, wgs84_to_gcj02
 from backend.models import VehicleTelemetry
 from backend.services.battery_profile import resolve_battery_capacity
+from backend.services.china_cities import resolve_city
+from backend.services.geocoder import reverse_geocode
 from backend.services.notifier import send_notification
 
 
@@ -189,6 +191,8 @@ class VehicleStateMachine:
 
         fence = match_geofence(lat, lng)
         address = telemetry.address or (fence["name"] if fence else None)
+        if not address:
+            address = await reverse_geocode(lat, lng)
         ts_str = telemetry.timestamp.isoformat(timespec="seconds")
 
         prev = get_latest_snapshot()
@@ -365,6 +369,43 @@ class VehicleStateMachine:
 
         return {"state": telemetry.state, "events": events}
 
+    @staticmethod
+    def _resolve_place_name(conn: Any, lat: float, lng: float, preferred: Optional[str]) -> str:
+        """为本地状态机行程解析友好地名：围栏 > 250m 内已知官方行程 POI > 离线城市名 > 坐标。"""
+        if preferred and preferred.strip() not in ("", "起点", "终点"):
+            return preferred.strip()
+        # 查找历史官方行程中 250m 内的真实 POI 名称
+        best_dist = 250.0
+        best_name: Optional[str] = None
+        rows = conn.execute(
+            """
+            SELECT start_lat AS lat, start_lng AS lng, start_address AS addr
+            FROM trips
+            WHERE external_trip_id IS NOT NULL
+              AND start_address IS NOT NULL AND start_address NOT IN ('', '起点')
+              AND ABS(start_lat - ?) < 0.003 AND ABS(start_lng - ?) < 0.003
+            UNION ALL
+            SELECT end_lat AS lat, end_lng AS lng, end_address AS addr
+            FROM trips
+            WHERE external_trip_id IS NOT NULL
+              AND end_address IS NOT NULL AND end_address NOT IN ('', '终点')
+              AND ABS(end_lat - ?) < 0.003 AND ABS(end_lng - ?) < 0.003
+            LIMIT 60
+            """,
+            (lat, lng, lat, lng),
+        ).fetchall()
+        for r in rows:
+            d = haversine_m(lat, lng, float(r["lat"]), float(r["lng"]))
+            if d < best_dist:
+                best_dist = d
+                best_name = str(r["addr"])
+        if best_name:
+            return best_name
+        city_info = resolve_city(lat, lng)
+        if city_info:
+            return f"{city_info['city']}附近"
+        return f"{lat:.4f}, {lng:.4f}"
+
     def _handle_driving(
         self,
         t: VehicleTelemetry,
@@ -374,6 +415,7 @@ class VehicleStateMachine:
     ) -> None:
         ts_str = t.timestamp.isoformat(timespec="seconds")
         with get_db() as conn:
+            resolved_addr = self._resolve_place_name(conn, lat, lng, address)
             active = conn.execute(
                 "SELECT * FROM trips WHERE status = 'active' ORDER BY id DESC LIMIT 1"
             ).fetchone()
@@ -392,7 +434,7 @@ class VehicleStateMachine:
                         round(t.odometer_km, 2),
                         lat,
                         lng,
-                        address or f"{lat:.4f}, {lng:.4f}",
+                        resolved_addr,
                         round(t.speed_kmh, 1),
                         t.outside_temp_c,
                     ),
@@ -462,7 +504,7 @@ class VehicleStateMachine:
                     round(max_speed, 1),
                     lat,
                     lng,
-                    address or f"{lat:.4f}, {lng:.4f}",
+                    resolved_addr,
                     trip_id,
                 ),
             )
@@ -527,7 +569,7 @@ class VehicleStateMachine:
                     avg_temp,
                     lat,
                     lng,
-                    address or active["end_address"] or f"{lat:.4f}, {lng:.4f}",
+                    self._resolve_place_name(conn, lat, lng, address or active["end_address"]),
                     trip_id,
                 ),
             )

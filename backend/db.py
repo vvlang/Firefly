@@ -267,6 +267,15 @@ def init_db() -> None:
                 success INTEGER NOT NULL DEFAULT 1,
                 error TEXT DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS geocode_cache (
+                grid_key TEXT PRIMARY KEY,
+                lat REAL NOT NULL,
+                lng REAL NOT NULL,
+                address TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT '',
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
             """
         )
 
@@ -298,6 +307,20 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE charge_sessions ADD COLUMN {col} {col_def}")
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_charges_external_order ON charge_sessions(external_order_id) WHERE external_order_id IS NOT NULL"
+        )
+
+        # 修复历史因 charging_power 单位为瓦特 (W) 未除以 1000 导致的异常功率值（如 59500 kW -> 59.5 kW）
+        conn.execute(
+            "UPDATE vehicle_snapshots SET power_kw = ROUND(power_kw / 1000.0, 2) WHERE ABS(power_kw) > 500"
+        )
+        conn.execute(
+            "UPDATE charge_points SET power_kw = ROUND(power_kw / 1000.0, 2) WHERE ABS(power_kw) > 500"
+        )
+        conn.execute(
+            "UPDATE charge_sessions SET max_power_kw = ROUND(max_power_kw / 1000.0, 2) WHERE max_power_kw > 500"
+        )
+        conn.execute(
+            "UPDATE charge_sessions SET avg_power_kw = ROUND(avg_power_kw / 1000.0, 2) WHERE avg_power_kw > 500"
         )
 
         defaults = {

@@ -30,6 +30,7 @@ from backend.security import (
 from backend.services.battery_profile import apply_pack, battery_status
 from backend.services.charge_ledger import upsert_charge_window, upsert_official_charge_order
 from backend.services.collector import collector
+from backend.services.geocoder import test_geocode_config
 from backend.services.notifier import send_notification
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
@@ -70,6 +71,15 @@ class PushCredentialsRequest(BaseModel):
     authorization: str
     user_agent: str = "app_uni/2.11.1 (com.nio.fy; build:254; iOS 27.3.0) Alamofire/5.9.1"
     journey_url: str = ""
+
+
+class GeocodeConfigUpdate(BaseModel):
+    provider: str = "auto"  # auto | amap | tencent | off
+    amap_key: str = ""
+    tencent_key: str = ""
+
+
+_GEOCODE_SECRET_FIELDS = ("amap_key", "tencent_key")
 
 
 def _merge_url_pool(existing: Any, incoming: list[str], limit: int = 60) -> list[str]:
@@ -162,6 +172,38 @@ def update_adapter_settings(body: AdapterConfigUpdate):
 def read_battery():
     """电池版本与容量状态（含自动识别结果与生效容量来源）。"""
     return {"ok": True, **battery_status()}
+
+
+@router.put("/geocode")
+def update_geocode_settings(body: GeocodeConfigUpdate):
+    """保存高德 / 腾讯逆地理编码 API Key（支持掩码回传不覆盖真实 Key）。"""
+    provider = (body.provider or "auto").strip().lower()
+    if provider not in ("auto", "amap", "tencent", "off"):
+        raise HTTPException(status_code=400, detail="provider 仅支持 auto / amap / tencent / off")
+
+    old_cfg = get_setting("geocode_config", {}) or {}
+    merged = {
+        "provider": provider,
+        "amap_key": preserve_secret(str(old_cfg.get("amap_key") or ""), body.amap_key.strip()),
+        "tencent_key": preserve_secret(str(old_cfg.get("tencent_key") or ""), body.tencent_key.strip()),
+    }
+    set_setting("geocode_config", merged)
+    return {"ok": True, "geocode_config": redact_settings(merged)}
+
+
+@router.post("/geocode/test")
+async def test_geocode_settings(body: Optional[GeocodeConfigUpdate] = None):
+    """测试高德/腾讯逆地理编码 Key 连通性（未传或传掩码时自动使用已保存的真实 Key）。"""
+    saved = get_setting("geocode_config", {}) or {}
+    if body is not None:
+        cfg = {
+            "provider": (body.provider or "auto").strip().lower(),
+            "amap_key": preserve_secret(str(saved.get("amap_key") or ""), body.amap_key.strip()),
+            "tencent_key": preserve_secret(str(saved.get("tencent_key") or ""), body.tencent_key.strip()),
+        }
+    else:
+        cfg = saved
+    return await test_geocode_config(cfg)
 
 
 @router.put("/battery")

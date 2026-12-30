@@ -136,6 +136,43 @@ def test_charging_power_is_measured_not_estimated():
     assert _powers() == [60.5]
 
 
+def test_firefly_adapter_converts_charging_power_watts_to_kw():
+    """蔚来/萤火虫 RVS 接口 soc_status.charging_power 单位为 W，必须换算为 kW。"""
+    from backend.adapters.firefly_app import FireflyAppAdapter
+
+    # 快充：59500 W -> 59.5 kW (dc_fast)
+    dc = FireflyAppAdapter.parse_status_payload({
+        "data": {
+            "soc_status": {
+                "soc": 33.0,
+                "charge_state": 1,
+                "charging_power": 59500.0,
+                "charging_voltage": 384.5,
+                "charging_current": 155.9,
+                "remaining_range": 139.0,
+            }
+        }
+    })
+    assert dc.is_charging is True
+    assert dc.power_kw == 59.5
+    assert dc.charge_type == "dc_fast"
+
+    # 慢充：7000 W -> 7.0 kW (ac_slow)
+    ac = FireflyAppAdapter.parse_status_payload({
+        "data": {
+            "soc_status": {
+                "soc": 50.0,
+                "charge_state": 1,
+                "charging_power": 7000.0,
+                "remaining_range": 210.0,
+            }
+        }
+    })
+    assert ac.is_charging is True
+    assert ac.power_kw == 7.0
+    assert ac.charge_type == "ac_slow"
+
+
 def test_sawtooth_soc_sequence_does_not_produce_absurd_power():
     """回归：真实数据里 SOC 是阶梯状且会短暂回升（如 62.0→61.5→62.0），
     旧的两帧差值算法会算出 -58kW 这种荒谬值（NAS 实测）。

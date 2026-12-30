@@ -144,13 +144,20 @@ class CollectorService:
         j = data.get("journey")
         if not isinstance(j, dict):
             return
+        # 官方行程尚未结束（end == False）时地址/里程/轨迹都不完整，暂不入库；
+        # 行驶中由本地 state_machine 实时跟踪，待官方行程 end == True 后再同步并合并去重。
+        if j.get("end") is False:
+            return
         ext_id = str(j.get("trip_id") or j.get("journey_id") or "").strip()
         if not ext_id:
             return
         detail = None
         if adapter and hasattr(adapter, "fetch_journey_detail"):
             detail = await adapter.fetch_journey_detail(ext_id)
-        self._upsert_journey_record(detail or j)
+        record = detail or j
+        if record.get("end") is False:
+            return
+        self._upsert_journey_record(record)
 
     def _calibrate_battery_capacity(self, trip: dict[str, Any]) -> Optional[float]:
         """用官方行程数据校准电池可用容量，并持久化到设置。
@@ -200,6 +207,9 @@ class CollectorService:
         ext_id = str(j.get("trip_id") or j.get("journey_id") or "").strip()
         if not ext_id:
             return False
+        # 跳过尚未结束的官方行程，避免把半成品（起点/终点缺失、里程 0.3km）写死入库
+        if j.get("end") is False:
+            return False
 
         start_ts = int(j.get("start_time") or 0)
         end_ts = int(j.get("end_time") or 0)
@@ -237,29 +247,53 @@ class CollectorService:
 
         s_loc = j.get("start_location") or {}
         e_loc = j.get("end_location") or {}
-        s_addr = s_loc.get("poi") or s_loc.get("address") or "起点"
-        e_addr = e_loc.get("poi") or e_loc.get("address") or "终点"
-        s_lat = float(s_loc.get("poi_latitude") or 31.2304)
-        s_lng = float(s_loc.get("poi_longitude") or 121.4737)
-        e_lat = float(e_loc.get("poi_latitude") or 31.2304)
-        e_lng = float(e_loc.get("poi_longitude") or 121.4737)
+        s_addr = (s_loc.get("poi") or s_loc.get("address") or "").strip() or "起点"
+        e_addr = (e_loc.get("poi") or e_loc.get("address") or "").strip() or "终点"
+        s_lat = float(s_loc.get("poi_latitude") or 0.0)
+        s_lng = float(s_loc.get("poi_longitude") or 0.0)
+        e_lat = float(e_loc.get("poi_latitude") or 0.0)
+        e_lng = float(e_loc.get("poi_longitude") or 0.0)
 
         raw_track = j.get("track") if isinstance(j.get("track"), list) else []
+        # 如果官方 location 缺少经纬度，但 track 里有轨迹点，用首尾轨迹点补齐起终点坐标
+        if raw_track:
+            first_pt, last_pt = raw_track[0], raw_track[-1]
+            if (not s_lat or not s_lng) and first_pt.get("latitude") and first_pt.get("longitude"):
+                s_lat = float(first_pt["latitude"])
+                s_lng = float(first_pt["longitude"])
+            if (not e_lat or not e_lng) and last_pt.get("latitude") and last_pt.get("longitude"):
+                e_lat = float(last_pt["latitude"])
+                e_lng = float(last_pt["longitude"])
+        if not s_lat or not s_lng:
+            s_lat, s_lng = 31.2304, 121.4737
+        if not e_lat or not e_lng:
+            e_lat, e_lng = 31.2304, 121.4737
 
         with get_db() as conn:
             exists = conn.execute(
-                "SELECT id, energy_used_kwh FROM trips WHERE external_trip_id = ?", (ext_id,)
+                """
+                SELECT id, ended_at, distance_km, energy_used_kwh, start_address, end_address
+                FROM trips WHERE external_trip_id = ?
+                """,
+                (ext_id,),
             ).fetchone()
 
             if exists:
                 tid = exists["id"]
                 pt_cnt = conn.execute("SELECT COUNT(*) AS c FROM trip_points WHERE trip_id = ?", (tid,)).fetchone()["c"]
-                # 如果已存在且已有完整轨迹和能耗，则跳过
-                if pt_cnt > 5 and (exists["energy_used_kwh"] or 0) > 0:
+                has_real_addr = (
+                    (exists["start_address"] or "") not in ("", "起点")
+                    and (exists["end_address"] or "") not in ("", "终点")
+                )
+                dist_matches = abs(float(exists["distance_km"] or 0.0) - dist) < 0.5
+                # 仅当已有完整轨迹、能耗、真实地名且里程已完整时才跳过
+                if pt_cnt > 5 and (exists["energy_used_kwh"] or 0) > 0 and has_real_addr and dist_matches:
+                    self._dedup_local_trips(conn, started_at, ended_at, tid)
                     return False
                 conn.execute(
                     """
                     UPDATE trips SET
+                        started_at = ?, ended_at = ?,
                         start_soc = CASE WHEN ? > 0 THEN ? ELSE start_soc END,
                         end_soc = COALESCE(?, end_soc),
                         start_range_km = CASE WHEN ? > 0 THEN ? ELSE start_range_km END,
@@ -274,10 +308,13 @@ class CollectorService:
                         hv_ass_eng_pct = COALESCE(?, hv_ass_eng_pct),
                         lv_ass_eng_pct = COALESCE(?, lv_ass_eng_pct),
                         evaluation = CASE WHEN ? != '' THEN ? ELSE evaluation END,
-                        start_address = ?, end_address = ?
+                        start_lat = ?, start_lng = ?, end_lat = ?, end_lng = ?,
+                        start_address = CASE WHEN ? NOT IN ('', '起点') THEN ? ELSE start_address END,
+                        end_address = CASE WHEN ? NOT IN ('', '终点') THEN ? ELSE end_address END
                     WHERE id = ?
                     """,
                     (
+                        started_at, ended_at,
                         start_soc, start_soc, end_soc,
                         start_range, start_range, end_range,
                         round(dist, 2), round(dur, 1),
@@ -287,12 +324,14 @@ class CollectorService:
                         r_acc, r_dec, r_swv,
                         dri_pct, reg_pct, hv_pct, lv_pct,
                         evaluation, evaluation,
-                        s_addr, e_addr, tid,
+                        s_lat, s_lng, e_lat, e_lng,
+                        s_addr, s_addr, e_addr, e_addr, tid,
                     ),
                 )
-                if raw_track and pt_cnt <= 5:
+                if raw_track and (pt_cnt <= 5 or len(raw_track) > pt_cnt * 1.2):
                     conn.execute("DELETE FROM trip_points WHERE trip_id = ?", (tid,))
                     self._insert_sampled_track(conn, tid, raw_track, start_soc, end_soc)
+                self._dedup_local_trips(conn, started_at, ended_at, tid)
                 return True
 
             cur = conn.execute(
@@ -332,7 +371,48 @@ class CollectorService:
                         (tid, ended_at, e_lat, e_lng, 0.0, end_soc if end_soc is not None else start_soc),
                     ],
                 )
+            self._dedup_local_trips(conn, started_at, ended_at, tid)
             return True
+
+    @staticmethod
+    def _dedup_local_trips(conn: Any, official_start: str, official_end: str, official_tid: int) -> int:
+        """清理与官方已完成行程高度重叠的本地 state_machine 重复行程（external_trip_id IS NULL）。"""
+        try:
+            o_s = datetime.fromisoformat(official_start)
+            o_e = datetime.fromisoformat(official_end)
+        except ValueError:
+            return 0
+        # 仅查找起止时间落在官方行程前后 15 分钟窗口内的本地已完成行程
+        win_start = datetime.fromtimestamp(o_s.timestamp() - 900).isoformat(timespec="seconds")
+        win_end = datetime.fromtimestamp(o_e.timestamp() + 900).isoformat(timespec="seconds")
+        candidates = conn.execute(
+            """
+            SELECT id, started_at, ended_at, notes
+            FROM trips
+            WHERE external_trip_id IS NULL
+              AND status = 'completed'
+              AND id != ?
+              AND started_at >= ?
+              AND started_at <= ?
+            """,
+            (official_tid, win_start, win_end),
+        ).fetchall()
+        removed = 0
+        for c in candidates:
+            try:
+                c_s = datetime.fromisoformat(c["started_at"])
+                c_e = datetime.fromisoformat(c["ended_at"]) if c["ended_at"] else c_s
+            except ValueError:
+                continue
+            # 判定重叠：起点相差 <= 10 分钟，或时间区间有明显交集（>= 30%）
+            start_close = abs((c_s - o_s).total_seconds()) <= 600
+            overlap_sec = min(o_e.timestamp(), c_e.timestamp()) - max(o_s.timestamp(), c_s.timestamp())
+            local_dur = max(60.0, (c_e - c_s).total_seconds())
+            if start_close or (overlap_sec > 0 and overlap_sec / local_dur >= 0.3):
+                conn.execute("DELETE FROM trip_points WHERE trip_id = ?", (c["id"],))
+                conn.execute("DELETE FROM trips WHERE id = ?", (c["id"],))
+                removed += 1
+        return removed
 
     @staticmethod
     def _insert_sampled_track(
@@ -415,14 +495,19 @@ class CollectorService:
                     jid = str(item.get("journey_id") or item.get("trip_id") or "").strip()
                     if not jid:
                         continue
-                    # 跳过已拥有完整轨迹和能耗的行程，避免重复请求
+                    # 跳过已拥有完整轨迹、能耗与真实地名的行程，避免重复请求
                     with get_db() as conn:
                         ex = conn.execute(
-                            "SELECT id, energy_used_kwh FROM trips WHERE external_trip_id = ?", (jid,)
+                            "SELECT id, energy_used_kwh, start_address, end_address FROM trips WHERE external_trip_id = ?",
+                            (jid,),
                         ).fetchone()
                         if ex:
                             pc = conn.execute("SELECT COUNT(*) AS c FROM trip_points WHERE trip_id = ?", (ex["id"],)).fetchone()["c"]
-                            if pc > 5 and (ex["energy_used_kwh"] or 0) > 0:
+                            has_addr = (
+                                (ex["start_address"] or "") not in ("", "起点")
+                                and (ex["end_address"] or "") not in ("", "终点")
+                            )
+                            if pc > 5 and (ex["energy_used_kwh"] or 0) > 0 and has_addr:
                                 self.history_sync_state["skipped_count"] += 1
                                 continue
 
