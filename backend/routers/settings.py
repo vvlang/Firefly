@@ -335,6 +335,32 @@ def create_geofence(body: GeofenceCreate):
     return dict(row)
 
 
+@router.put("/geofences/{fence_id}")
+def update_geofence(fence_id: int, body: GeofenceCreate):
+    with get_db() as conn:
+        exists = conn.execute("SELECT id FROM geofences WHERE id = ?", (fence_id,)).fetchone()
+        if not exists:
+            raise HTTPException(status_code=404, detail="地理围栏不存在")
+        conn.execute(
+            """
+            UPDATE geofences
+            SET name = ?, latitude = ?, longitude = ?, radius_m = ?, price_per_kwh = ?, category = ?
+            WHERE id = ?
+            """,
+            (
+                body.name.strip(),
+                body.latitude,
+                body.longitude,
+                body.radius_m,
+                body.price_per_kwh,
+                body.category,
+                fence_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM geofences WHERE id = ?", (fence_id,)).fetchone()
+    return dict(row)
+
+
 @router.delete("/geofences/{fence_id}")
 def delete_geofence(fence_id: int):
     with get_db() as conn:

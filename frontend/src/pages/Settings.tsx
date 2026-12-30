@@ -8,6 +8,7 @@ import {
   Copy,
   KeyRound,
   MapPin,
+  Pencil,
   Plus,
   Plug,
   Save,
@@ -15,6 +16,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react'
 import { api, setAccessToken } from '../api/client'
 import { Geofence } from '../types'
@@ -67,6 +69,22 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
     notify_token_expired: true,
   })
   const [fences, setFences] = useState<Geofence[]>([])
+  const [editingFenceId, setEditingFenceId] = useState<number | null>(null)
+  const [editFence, setEditFence] = useState<{
+    name: string
+    latitude: number
+    longitude: number
+    radius_m: number
+    price_per_kwh: number
+    category: Geofence['category']
+  }>({
+    name: '',
+    latitude: 31.2304,
+    longitude: 121.4737,
+    radius_m: 250,
+    price_per_kwh: 0.65,
+    category: 'home',
+  })
   const [newFence, setNewFence] = useState({
     name: '',
     latitude: 31.2304,
@@ -894,20 +912,140 @@ export const Settings: React.FC<Props> = ({ onUpdated }) => {
           常用地点地理围栏与电价
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {fences.map((f) => (
-            <div key={f.id} className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 flex items-start justify-between">
-              <div className="text-xs space-y-1">
-                <div className="text-sm font-semibold text-white">{f.name}</div>
-                <div className="text-slate-400">
-                  {f.latitude.toFixed(4)}, {f.longitude.toFixed(4)} · 半径 {f.radius_m}m
+          {fences.map((f) =>
+            editingFenceId === f.id ? (
+              <div
+                key={f.id}
+                className="bg-slate-900/90 border border-[#D4FF00]/60 rounded-xl p-3 space-y-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <input
+                    value={editFence.name}
+                    onChange={(e) => setEditFence({ ...editFence, name: e.target.value })}
+                    placeholder="地点名称"
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                  />
+                  <select
+                    value={editFence.category}
+                    onChange={(e) =>
+                      setEditFence({ ...editFence, category: e.target.value as Geofence['category'] })
+                    }
+                    className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-xs"
+                  >
+                    <option value="home">家</option>
+                    <option value="work">公司</option>
+                    <option value="charger">充电站</option>
+                    <option value="swap_station">换电站</option>
+                    <option value="other">其他</option>
+                  </select>
                 </div>
-                <div className="text-[#D4FF00]">电价 ¥{f.price_per_kwh}/kWh</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5 text-[11px] text-slate-400">
+                    <span>纬度</span>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      value={editFence.latitude}
+                      onChange={(e) => setEditFence({ ...editFence, latitude: Number(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs"
+                    />
+                  </label>
+                  <label className="space-y-0.5 text-[11px] text-slate-400">
+                    <span>经度</span>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      value={editFence.longitude}
+                      onChange={(e) => setEditFence({ ...editFence, longitude: Number(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs"
+                    />
+                  </label>
+                  <label className="space-y-0.5 text-[11px] text-slate-400">
+                    <span>半径 (m)</span>
+                    <input
+                      type="number"
+                      step="10"
+                      min="30"
+                      value={editFence.radius_m}
+                      onChange={(e) => setEditFence({ ...editFence, radius_m: Number(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs"
+                    />
+                  </label>
+                  <label className="space-y-0.5 text-[11px] text-slate-400">
+                    <span>电价 (元/度)</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={editFence.price_per_kwh}
+                      onChange={(e) => setEditFence({ ...editFence, price_per_kwh: Number(e.target.value) })}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs"
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center justify-end gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditingFenceId(null)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  >
+                    <X className="w-3 h-3" /> 取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!editFence.name.trim()) return
+                      await api.updateGeofence(f.id, editFence)
+                      setEditingFenceId(null)
+                      setStatusMsg('地理围栏已更新！')
+                      await load()
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#D4FF00] text-black font-semibold"
+                  >
+                    <Save className="w-3 h-3" /> 保存
+                  </button>
+                </div>
               </div>
-              <button onClick={() => api.deleteGeofence(f.id).then(load)} className="text-slate-500 hover:text-rose-400 p-1">
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
+            ) : (
+              <div key={f.id} className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 flex items-start justify-between">
+                <div className="text-xs space-y-1">
+                  <div className="text-sm font-semibold text-white">{f.name}</div>
+                  <div className="text-slate-400">
+                    {f.latitude.toFixed(4)}, {f.longitude.toFixed(4)} · 半径 {f.radius_m}m
+                  </div>
+                  <div className="text-[#D4FF00]">电价 ¥{f.price_per_kwh}/kWh</div>
+                </div>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFenceId(f.id)
+                      setEditFence({
+                        name: f.name,
+                        latitude: f.latitude,
+                        longitude: f.longitude,
+                        radius_m: f.radius_m,
+                        price_per_kwh: f.price_per_kwh,
+                        category: f.category || 'other',
+                      })
+                    }}
+                    className="text-slate-500 hover:text-[#D4FF00] p-1"
+                    title="编辑围栏"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => api.deleteGeofence(f.id).then(load)}
+                    className="text-slate-500 hover:text-rose-400 p-1"
+                    title="删除围栏"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )
+          )}
         </div>
 
         <form onSubmit={addFence} className="grid grid-cols-2 sm:grid-cols-6 gap-2 pt-2 text-xs">

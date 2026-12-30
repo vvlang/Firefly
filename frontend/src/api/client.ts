@@ -100,6 +100,8 @@ export const api = {
   testNotification: () => req<any>('/api/v1/settings/notifications/test', { method: 'POST' }),
   createGeofence: (body: any) =>
     req<any>('/api/v1/settings/geofences', { method: 'POST', body: JSON.stringify(body) }),
+  updateGeofence: (id: number, body: any) =>
+    req<any>(`/api/v1/settings/geofences/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteGeofence: (id: number) => req<any>(`/api/v1/settings/geofences/${id}`, { method: 'DELETE' }),
   rotateAccessToken: () => req<any>('/api/v1/settings/access-token/rotate', { method: 'POST' }),
   revealAccessToken: () => req<any>('/api/v1/settings/access-token/reveal'),
