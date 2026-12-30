@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react'
-import { BatteryCharging, CheckCircle2, FileDown, Plus, RefreshCw, Trash2, Zap } from 'lucide-react'
+import { BatteryCharging, CheckCircle2, FileDown, MapPin, Plus, RefreshCw, Save, Trash2, X, Zap } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api/client'
-import { ChargePoint, ChargeSession } from '../types'
+import { ChargePoint, ChargeSession, Geofence } from '../types'
 
 const TYPE_LABEL: Record<string, { text: string; cls: string }> = {
   dc_fast: { text: '直流快充', cls: 'bg-sky-500/20 text-sky-300' },
@@ -30,6 +30,95 @@ export const Energy: React.FC = () => {
   const [importRows, setImportRows] = useState<any[]>([])
   const [importPending, setImportPending] = useState<any[]>([])
   const [stashStatus, setStashStatus] = useState<any>(null)
+  const [fences, setFences] = useState<Geofence[]>([])
+  const [showFenceBox, setShowFenceBox] = useState(false)
+  const [fenceSaving, setFenceSaving] = useState(false)
+  const [fenceMsg, setFenceMsg] = useState<string | null>(null)
+  const [matchedFence, setMatchedFence] = useState<Geofence | null>(null)
+  const [applyToCurrent, setApplyToCurrent] = useState(true)
+  const [fenceForm, setFenceForm] = useState<{
+    name: string
+    latitude: number
+    longitude: number
+    radius_m: number
+    price_per_kwh: number
+    category: Geofence['category']
+  }>({
+    name: '',
+    latitude: 0,
+    longitude: 0,
+    radius_m: 250,
+    price_per_kwh: 0.65,
+    category: 'charger',
+  })
+
+  const refreshFences = async () => {
+    try {
+      const res = await api.getSettings()
+      setFences(res.geofences || [])
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  const approxDistM = (lat1: number, lng1: number, lat2: number, lng2: number) => {
+    const dLat = (lat1 - lat2) * 111000
+    const dLng = (lng1 - lng2) * 111000 * Math.cos(((lat1 + lat2) * Math.PI) / 360)
+    return Math.hypot(dLat, dLng)
+  }
+
+  const openFenceBox = (s: ChargeSession) => {
+    const near = fences.find((f) => approxDistM(f.latitude, f.longitude, s.latitude, s.longitude) <= Math.max(f.radius_m, 250)) || null
+    setMatchedFence(near)
+    setFenceMsg(null)
+    setApplyToCurrent(s.data_source !== 'official')
+    const defaultCat: Geofence['category'] =
+      s.charge_type === 'swap' ? 'swap_station' : s.charge_type === 'ac_slow' ? 'home' : 'charger'
+    setFenceForm({
+      name: near?.name || s.location_name || s.spot_name || '常用充电站',
+      latitude: Number(s.latitude.toFixed(6)),
+      longitude: Number(s.longitude.toFixed(6)),
+      radius_m: near?.radius_m || 250,
+      price_per_kwh:
+        s.price_per_kwh > 0
+          ? Number(s.price_per_kwh.toFixed(2))
+          : near?.price_per_kwh ?? 0.65,
+      category: near?.category || defaultCat,
+    })
+    setShowFenceBox(true)
+  }
+
+  const handleSaveStationFence = async (mode: 'create' | 'update') => {
+    if (!selected || !fenceForm.name.trim()) return
+    setFenceSaving(true)
+    setFenceMsg(null)
+    try {
+      if (mode === 'update' && matchedFence) {
+        await api.updateGeofence(matchedFence.id, fenceForm)
+      } else {
+        await api.createGeofence(fenceForm)
+      }
+      if (applyToCurrent && selected.data_source !== 'official' && selected.energy_added_kwh > 0) {
+        const newCost = Number((selected.energy_added_kwh * fenceForm.price_per_kwh).toFixed(2))
+        await api.updateCharge(selected.id, {
+          location_name: fenceForm.name.trim(),
+          cost_cny: newCost,
+        })
+      }
+      await refreshFences()
+      await load(filter, selected.id)
+      setFenceMsg(
+        mode === 'update'
+          ? `✅ 已更新常用充电站「${fenceForm.name}」电价为 ¥${fenceForm.price_per_kwh}/kWh`
+          : `✅ 已将「${fenceForm.name}」加入常用地点围栏（¥${fenceForm.price_per_kwh}/kWh），下次在此充电将自动套用！`
+      )
+      setShowFenceBox(false)
+    } catch (e: any) {
+      setFenceMsg(`❌ 保存失败：${e?.message || e}`)
+    } finally {
+      setFenceSaving(false)
+    }
+  }
 
   const refreshStashStatus = async () => {
     try {
@@ -66,6 +155,8 @@ export const Energy: React.FC = () => {
 
   const selectSession = async (s: ChargeSession) => {
     setSelected(s)
+    setShowFenceBox(false)
+    setFenceMsg(null)
     const detail = await api.getChargeDetail(s.id)
     setPoints(detail.points || [])
   }
@@ -151,6 +242,7 @@ export const Energy: React.FC = () => {
   useEffect(() => {
     load(filter)
     refreshStashStatus()
+    refreshFences()
   }, [filter])
 
   const totalKwh = items.reduce((s, i) => s + i.energy_added_kwh, 0)
@@ -571,6 +663,137 @@ export const Energy: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {/* 一键将本次充电地点保存为常用充电站围栏与电价 */}
+                {Math.abs(selected.latitude) > 0.01 && Math.abs(selected.longitude) > 0.01 && (
+                  <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        坐标：{selected.latitude.toFixed(5)}, {selected.longitude.toFixed(5)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => (showFenceBox ? setShowFenceBox(false) : openFenceBox(selected))}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#D4FF00]/15 text-[#D4FF00] hover:bg-[#D4FF00]/25 text-xs font-medium transition"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                        {showFenceBox ? '收起' : '设为常用充电站 / 电价'}
+                      </button>
+                    </div>
+
+                    {fenceMsg && (
+                      <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
+                        {fenceMsg}
+                      </div>
+                    )}
+
+                    {showFenceBox && (
+                      <div className="bg-slate-950/85 border border-[#D4FF00]/40 rounded-xl p-3 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-white">
+                            {matchedFence ? `附近已有围栏「${matchedFence.name}」` : '自动带入本次充电坐标，添加为常用充电站'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowFenceBox(false)}
+                            className="text-slate-400 hover:text-white"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="space-y-0.5 text-[11px] text-slate-400">
+                            <span>站点名称</span>
+                            <input
+                              value={fenceForm.name}
+                              onChange={(e) => setFenceForm({ ...fenceForm, name: e.target.value })}
+                              placeholder="如：公司地库快充站"
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                            />
+                          </label>
+                          <label className="space-y-0.5 text-[11px] text-slate-400">
+                            <span>站点类型</span>
+                            <select
+                              value={fenceForm.category}
+                              onChange={(e) =>
+                                setFenceForm({ ...fenceForm, category: e.target.value as Geofence['category'] })
+                              }
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                            >
+                              <option value="charger">充电站</option>
+                              <option value="home">家充</option>
+                              <option value="work">公司</option>
+                              <option value="swap_station">换电站</option>
+                              <option value="other">其他</option>
+                            </select>
+                          </label>
+                          <label className="space-y-0.5 text-[11px] text-slate-400">
+                            <span>电价 (元/度)</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={fenceForm.price_per_kwh}
+                              onChange={(e) => setFenceForm({ ...fenceForm, price_per_kwh: Number(e.target.value) })}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                            />
+                          </label>
+                          <label className="space-y-0.5 text-[11px] text-slate-400">
+                            <span>围栏半径 (米)</span>
+                            <input
+                              type="number"
+                              step="10"
+                              min="30"
+                              value={fenceForm.radius_m}
+                              onChange={(e) => setFenceForm({ ...fenceForm, radius_m: Number(e.target.value) })}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white text-xs"
+                            />
+                          </label>
+                        </div>
+
+                        {selected.data_source !== 'official' && (
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={applyToCurrent}
+                              onChange={(e) => setApplyToCurrent(e.target.checked)}
+                              className="accent-[#D4FF00]"
+                            />
+                            同时用此名称和电价重算本次充电费用（预估 ¥
+                            {(selected.energy_added_kwh * fenceForm.price_per_kwh).toFixed(2)}）
+                          </label>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          {matchedFence && (
+                            <button
+                              type="button"
+                              disabled={fenceSaving}
+                              onClick={() => handleSaveStationFence('update')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#D4FF00] text-black font-semibold text-xs disabled:opacity-60"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              更新已有围栏
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={fenceSaving}
+                            onClick={() => handleSaveStationFence('create')}
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-60 ${
+                              matchedFence
+                                ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                                : 'bg-[#D4FF00] text-black'
+                            }`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            {matchedFence ? '另存为新围栏' : '保存为常用充电站'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

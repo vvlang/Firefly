@@ -544,17 +544,21 @@ def update_charge(session_id: int, body: ChargeUpdate):
         sess = conn.execute("SELECT * FROM charge_sessions WHERE id = ?", (session_id,)).fetchone()
         if not sess:
             raise HTTPException(status_code=404, detail="Charge session not found")
+        new_energy = body.energy_added_kwh if body.energy_added_kwh is not None else float(sess["energy_added_kwh"] or 0.0)
+        new_cost = body.cost_cny if body.cost_cny is not None else float(sess["cost_cny"] or 0.0)
+        new_price = round(new_cost / new_energy, 3) if new_energy > 0 else float(sess["price_per_kwh"] or 0.0)
         conn.execute(
             """
             UPDATE charge_sessions SET
                 charge_type = COALESCE(?, charge_type),
                 energy_added_kwh = COALESCE(?, energy_added_kwh),
                 cost_cny = COALESCE(?, cost_cny),
+                price_per_kwh = ?,
                 location_name = COALESCE(?, location_name),
                 notes = COALESCE(?, notes)
             WHERE id = ?
             """,
-            (body.charge_type, body.energy_added_kwh, body.cost_cny, body.location_name, body.notes, session_id),
+            (body.charge_type, body.energy_added_kwh, body.cost_cny, new_price, body.location_name, body.notes, session_id),
         )
         updated = conn.execute("SELECT * FROM charge_sessions WHERE id = ?", (session_id,)).fetchone()
     return dict(updated)
